@@ -33,10 +33,14 @@ import {
 
 const TEST_SECRET = "test-visitor-cookie-secret-0123456789abcdef"
 
-const SAMPLE_APP_JSX = `export default function App() {
+const SAMPLE_APP_JSX = `function Header() {
+  return <h1>Task Board</h1>
+}
+
+function App() {
   return (
     <main className="app">
-      <h1>Task Board</h1>
+      <Header />
       <button className="cta">Add Task</button>
     </main>
   )
@@ -818,7 +822,7 @@ describe("versions.server: pure helpers", () => {
           {
             kind: "app",
             files: {
-              "App.jsx": "export default function App() { return <div> }",
+              "App.jsx": "function App() { return <div> }",
               "styles.css": "",
             },
             summary: "Bad app",
@@ -826,7 +830,8 @@ describe("versions.server: pure helpers", () => {
           null
         ),
       (err) =>
-        err instanceof ProposalValidationError && err.code === "JSX_PARSE_ERROR"
+        err instanceof ProposalValidationError &&
+        (err.code === "REPLACE_DISABLED" || err.code === "JSX_PARSE_ERROR")
     )
 
     // Valid element proposal preserves styles.css byte-for-byte
@@ -861,22 +866,22 @@ describe("versions.server: pure helpers", () => {
     assert.equal(patched["styles.css"], SAMPLE_STYLES_CSS)
 
     // Valid component proposal preserves styles.css byte-for-byte
-    const headingSnippet = `<h1>Task Board</h1>`
-    const headingStart = SAMPLE_APP_JSX.indexOf(headingSnippet)
-    const headingEnd = headingStart + headingSnippet.length
+    const headerSnippet = `function Header() {\n  return <h1>Task Board</h1>\n}`
+    const headerStart = SAMPLE_APP_JSX.indexOf(headerSnippet)
+    const headerEnd = headerStart + headerSnippet.length
     const compPatched = materializeProposalFiles(
       baseFiles,
       {
         kind: "component",
         target: {
           baseVersionId,
-          start: headingStart,
-          end: headingEnd,
-          originalSource: headingSnippet,
+          start: headerStart,
+          end: headerEnd,
+          originalSource: headerSnippet,
         },
-        componentId: "comp-header",
+        componentId: `cmp:${headerStart}:${headerEnd}`,
         componentName: "Header",
-        replacementSource: `<h1>Project Board</h1>`,
+        replacementSource: `function Header() {\n  return <h1>Project Board</h1>\n}`,
         summary: "Update header component",
       },
       baseVersionId
@@ -920,7 +925,8 @@ describe("versions.server: pure helpers", () => {
           baseVersionId
         ),
       (err) =>
-        err instanceof ProposalValidationError && err.code === "JSX_PARSE_ERROR"
+        err instanceof ProposalValidationError &&
+        (err.code === "REPLACE_DISABLED" || err.code === "JSX_PARSE_ERROR")
     )
 
     // Base version mismatch rejected

@@ -8,6 +8,7 @@ import type {
   PreviewRuntimeMode,
   PreviewToHostMessage,
 } from "@/types"
+import { createInspectorController } from "./inspector.ts"
 
 type PreviewAppComponent = React.ComponentType
 type UseAppStateHook = <T>(
@@ -31,19 +32,27 @@ export interface PreviewInspectorCallbacks {
   onClear: () => void
 }
 
-type CreatePreviewInspectorFn = (
+function createPreviewInspector(
   callbacks: PreviewInspectorCallbacks
-) => PreviewInspectorController
-
-// Post-merge hook: replace with `import { createPreviewInspector } from "./inspector"`
-const createPreviewInspector: CreatePreviewInspectorFn = (
-  callbacks
-): PreviewInspectorController => {
-  void callbacks
+): PreviewInspectorController {
+  const controller = createInspectorController({
+    onSelect: callbacks.onSelect,
+    onClear: callbacks.onClear,
+  })
   return {
-    setEnabled: () => {},
-    clearSelection: () => {},
-    dispose: () => {},
+    setEnabled(enabled: boolean) {
+      if (enabled) {
+        controller.enable()
+      } else {
+        controller.disable()
+      }
+    },
+    clearSelection() {
+      controller.clearSelection()
+    },
+    dispose() {
+      controller.dispose()
+    },
   }
 }
 

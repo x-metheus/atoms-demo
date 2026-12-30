@@ -24,6 +24,12 @@ import { isValidUuid } from "./auth.server.ts"
 import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
 import type { Database } from "./client.server.ts"
 import { messages, projects, versions } from "./schema.ts"
+import { PatchError } from "../editor/patch.ts"
+import {
+  validateFullAppFiles,
+  verifyAndApplyComponentPatch,
+  verifyAndApplyElementPatch,
+} from "../editor/validation.ts"
 
 const DEFAULT_UNTITLED_PROJECT_TITLE = "未命名项目"
 const MAX_TITLE_LENGTH = 120
@@ -319,7 +325,18 @@ export function materializeProposalFiles(
         "App proposal must provide both App.jsx and styles.css strings"
       )
     }
-    assertValidAppJsx(appJsx)
+    const validation = validateFullAppFiles({
+      "App.jsx": appJsx,
+      "styles.css": stylesCss,
+    })
+    if (!validation.ok) {
+      throw new ProposalValidationError(
+        validation.diagnostic.code === "JSX_PARSE"
+          ? "JSX_PARSE_ERROR"
+          : "AST_VALIDATION_ERROR",
+        validation.diagnostic.message
+      )
+    }
     return {
       "App.jsx": appJsx,
       "styles.css": stylesCss,
@@ -344,19 +361,48 @@ export function materializeProposalFiles(
     )
   }
 
-  const nextJsx = patchRange(
-    baseFiles["App.jsx"],
-    proposal.target.start,
-    proposal.target.end,
-    proposal.target.originalSource,
-    proposal.replacementSource
-  )
+  try {
+    if (proposal.kind === "element") {
+      const { replacementJsx, patchedJsx } = verifyAndApplyElementPatch(
+        baseFiles["App.jsx"],
+        baseVersionId,
+        proposal.target,
+        proposal.change
+      )
+      if (
+        proposal.replacementSource &&
+        proposal.replacementSource !== replacementJsx
+      ) {
+        throw new ProposalValidationError(
+          "REPLACEMENT_MISMATCH",
+          "Staged element replacement does not match deterministic patch output"
+        )
+      }
+      return {
+        "App.jsx": patchedJsx,
+        "styles.css": baseFiles["styles.css"],
+      }
+    }
 
-  assertValidAppJsx(nextJsx)
-
-  return {
-    "App.jsx": nextJsx,
-    "styles.css": baseFiles["styles.css"],
+    const { patchedJsx } = verifyAndApplyComponentPatch(
+      baseFiles["App.jsx"],
+      baseVersionId,
+      proposal.target,
+      proposal.componentName,
+      proposal.replacementSource
+    )
+    return {
+      "App.jsx": patchedJsx,
+      "styles.css": baseFiles["styles.css"],
+    }
+  } catch (error) {
+    if (error instanceof ProposalValidationError) {
+      throw error
+    }
+    if (error instanceof PatchError) {
+      throw new ProposalValidationError(error.code, error.message)
+    }
+    throw error
   }
 }
 

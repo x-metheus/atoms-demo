@@ -33,7 +33,11 @@ function getAuthState(): AuthSingletonState {
 
 function ensureLocalAuthEnvLoaded(): void {
   const state = getAuthState()
-  if (state.envLoaded || process.env.VERCEL) {
+  if (
+    state.envLoaded ||
+    process.env.VERCEL ||
+    process.env.NODE_ENV === "production"
+  ) {
     return
   }
   state.envLoaded = true

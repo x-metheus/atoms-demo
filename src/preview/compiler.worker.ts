@@ -1,40 +1,15 @@
-import { parseSync, type OxcError, type Program } from "oxc-parser"
+import { parseSync, type OxcError } from "oxc-parser"
 import { transformSync } from "oxc-transform"
 import type {
   CompileRequest,
   CompilerWorkerOutbound,
   Diagnostic,
-  InstrumentOptions,
-  InstrumentResult,
 } from "@/types"
+import { instrumentProgram, validateAstConstraints } from "./instrument.ts"
 
 interface CompilerWorkerScope {
   onmessage: ((event: MessageEvent<unknown>) => void) | null
   postMessage: (message: CompilerWorkerOutbound) => void
-}
-
-type ProgramInstrumenter = (
-  program: Program,
-  source: string,
-  sourceKey: string,
-  options?: InstrumentOptions
-) => InstrumentResult
-
-// Post-merge hook: replace with `import { instrumentProgram } from "./instrument"`
-const instrumentProgram: ProgramInstrumenter = (
-  program,
-  source,
-  sourceKey,
-  options
-): InstrumentResult => {
-  void program
-  void sourceKey
-  void options
-  return {
-    code: source,
-    elementIndex: [],
-    componentIndex: [],
-  }
 }
 
 function utf8ByteOffsetToUtf16(source: string, targetByteOffset: number): number {
@@ -168,6 +143,20 @@ workerScope.onmessage = (event: MessageEvent<unknown>) => {
         kind: "code",
         diagnostic,
         message: diagnostic.message,
+        previewId: req.previewId,
+        candidateRef: req.candidateRef,
+      })
+      return
+    }
+
+    const astDiagnostic = validateAstConstraints(parsed.program, req.source)
+    if (astDiagnostic) {
+      workerScope.postMessage({
+        type: "compiler:error",
+        id: req.id,
+        kind: "code",
+        diagnostic: astDiagnostic,
+        message: astDiagnostic.message,
         previewId: req.previewId,
         candidateRef: req.candidateRef,
       })
