@@ -1,5 +1,5 @@
+import type { Node, Function as OxcFunction } from "oxc-parser"
 import { parseSync, visitorKeys } from "oxc-parser"
-import type { Function as OxcFunction, Node } from "oxc-parser"
 import type {
   AppFiles,
   BoundTarget,
@@ -10,12 +10,12 @@ import type {
   Selection,
 } from "@/types"
 import {
-  RESERVED_NODE_ATTR,
   offsetToLineColumn,
   parseAndInstrument,
+  RESERVED_NODE_ATTR,
   validateAstConstraints,
 } from "../preview/instrument.ts"
-import { PatchError, applyElementChange, patchRange } from "./patch.ts"
+import { applyElementChange, PatchError, patchRange } from "./patch.ts"
 
 export const MAX_APP_FILE_BYTES = 128 * 1024
 

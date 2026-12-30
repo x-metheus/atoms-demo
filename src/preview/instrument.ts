@@ -1,13 +1,13 @@
-import { parseSync, visitorKeys } from "oxc-parser"
 import type {
   CallExpression,
-  Function as OxcFunction,
   JSXAttribute,
   JSXElement,
   JSXOpeningElement,
   Node,
+  Function as OxcFunction,
   Program,
 } from "oxc-parser"
+import { parseSync, visitorKeys } from "oxc-parser"
 import type {
   ComponentMapping,
   Diagnostic,

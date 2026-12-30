@@ -1,4 +1,4 @@
-import { parseSync, type OxcError } from "oxc-parser"
+import { type OxcError, parseSync } from "oxc-parser"
 import { transformSync } from "oxc-transform"
 import type {
   CompileRequest,
@@ -12,7 +12,10 @@ interface CompilerWorkerScope {
   postMessage: (message: CompilerWorkerOutbound) => void
 }
 
-function utf8ByteOffsetToUtf16(source: string, targetByteOffset: number): number {
+function utf8ByteOffsetToUtf16(
+  source: string,
+  targetByteOffset: number
+): number {
   let bytes = 0
   let utf16Index = 0
   while (utf16Index < source.length && bytes < targetByteOffset) {

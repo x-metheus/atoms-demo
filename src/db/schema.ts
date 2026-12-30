@@ -1,4 +1,5 @@
 import { sql } from "drizzle-orm"
+import type { AnyPgColumn } from "drizzle-orm/pg-core"
 import {
   index,
   jsonb,
@@ -8,7 +9,6 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core"
-import type { AnyPgColumn } from "drizzle-orm/pg-core"
 import type { AppFiles, MessageStatus, StoredMessageParts } from "@/types"
 
 export const projects = pgTable(

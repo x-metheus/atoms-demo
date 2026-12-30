@@ -64,10 +64,55 @@ declare global {
 
 const MISSING = Symbol("APP_STATE_MISSING")
 
+interface AppStateStoreRuntime {
+  subscribeKey: (key: string, listener: () => void) => () => void
+  getValue: (key: string) => unknown
+  setValue: <T>(
+    key: string,
+    defaultValue: T,
+    nextOrUpdater: T | ((prev: T) => T)
+  ) => void
+}
+
+let activeAppStateStore: AppStateStoreRuntime | null = null
+
+const useAppState: UseAppStateHook = function useAppState<T>(
+  key: string,
+  defaultValue: T
+): [T, (next: T | ((prev: T) => T)) => void] {
+  const defaultValueRef = React.useRef(defaultValue)
+  defaultValueRef.current = defaultValue
+
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) =>
+      activeAppStateStore
+        ? activeAppStateStore.subscribeKey(key, onStoreChange)
+        : () => {},
+    [key]
+  )
+
+  const getSnapshot = React.useCallback(
+    () => (activeAppStateStore ? activeAppStateStore.getValue(key) : MISSING),
+    [key]
+  )
+
+  // Never writes defaultValue back to store or host on mount.
+  const raw = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
+  const value = (raw === MISSING ? defaultValue : raw) as T
+
+  const setState = React.useCallback(
+    (nextOrUpdater: T | ((prev: T) => T)) => {
+      activeAppStateStore?.setValue(key, defaultValueRef.current, nextOrUpdater)
+    },
+    [key]
+  )
+
+  return [value, setState]
+}
+
 const WRAPPER_HEADER =
   'window.__registerPreviewApp(function(React, useAppState) {\n"use strict";\n'
-const WRAPPER_FOOTER =
-  '\nreturn typeof App === "function" ? App : null;\n});\n'
+const WRAPPER_FOOTER = '\nreturn typeof App === "function" ? App : null;\n});\n'
 const WRAPPER_LINE_OFFSET = 2
 
 interface StoreEntryListeners {
@@ -324,64 +369,47 @@ function bootstrapPreviewRuntime(): void {
     }
   }
 
-  const useAppState: UseAppStateHook = function useAppState<T>(
-    key: string,
-    defaultValue: T
-  ): [T, (next: T | ((prev: T) => T)) => void] {
-    const defaultValueRef = React.useRef(defaultValue)
-    defaultValueRef.current = defaultValue
-
-    const subscribe = React.useCallback(
-      (onStoreChange: () => void) => subscribeKey(key, onStoreChange),
-      [key]
-    )
-
-    const getSnapshot = React.useCallback(
-      () => (stateMap.has(key) ? stateMap.get(key) : MISSING),
-      [key]
-    )
-
-    // Never writes defaultValue back to store or host on mount.
-    const raw = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
-    const value = (raw === MISSING ? defaultValue : raw) as T
-
-    const setState = React.useCallback(
-      (nextOrUpdater: T | ((prev: T) => T)) => {
-        if (currentMode !== "active") {
-          // Candidate and disposed modes strictly block emitting state-set to host.
-          postToHost({
-            type: "state-write-blocked",
-            previewId,
-            key,
-            mode: currentMode,
-          })
-          return
-        }
-
-        const current = (
-          stateMap.has(key) ? stateMap.get(key) : defaultValueRef.current
-        ) as T
-        const nextValue =
-          typeof nextOrUpdater === "function"
-            ? (nextOrUpdater as (prev: T) => T)(current)
-            : nextOrUpdater
-
-        stateMap.set(key, nextValue)
-        storeRevision += 1
-        notifyKey(key)
-
+  activeAppStateStore = {
+    subscribeKey,
+    getValue(key: string): unknown {
+      return stateMap.has(key) ? stateMap.get(key) : MISSING
+    },
+    setValue<T>(
+      key: string,
+      defaultValue: T,
+      nextOrUpdater: T | ((prev: T) => T)
+    ): void {
+      if (currentMode !== "active") {
+        // Candidate and disposed modes strictly block emitting state-set to host.
         postToHost({
-          type: "state-set",
+          type: "state-write-blocked",
           previewId,
           key,
-          value: nextValue,
-          revision: storeRevision,
+          mode: currentMode,
         })
-      },
-      [key]
-    )
+        return
+      }
 
-    return [value, setState]
+      const current = (
+        stateMap.has(key) ? stateMap.get(key) : defaultValue
+      ) as T
+      const nextValue =
+        typeof nextOrUpdater === "function"
+          ? (nextOrUpdater as (prev: T) => T)(current)
+          : nextOrUpdater
+
+      stateMap.set(key, nextValue)
+      storeRevision += 1
+      notifyKey(key)
+
+      postToHost({
+        type: "state-set",
+        previewId,
+        key,
+        value: nextValue,
+        revision: storeRevision,
+      })
+    },
   }
 
   function ensureUserStyleElement(): HTMLStyleElement {

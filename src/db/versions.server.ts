@@ -20,16 +20,16 @@ import type {
   VersionSnapshot,
   VersionSummary,
 } from "@/types"
-import { isValidUuid } from "./auth.server.ts"
-import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
-import type { Database } from "./client.server.ts"
-import { messages, projects, versions } from "./schema.ts"
 import { PatchError } from "../editor/patch.ts"
 import {
   validateFullAppFiles,
   verifyAndApplyComponentPatch,
   verifyAndApplyElementPatch,
 } from "../editor/validation.ts"
+import { isValidUuid } from "./auth.server.ts"
+import type { Database } from "./client.server.ts"
+import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
+import { messages, projects, versions } from "./schema.ts"
 
 const DEFAULT_UNTITLED_PROJECT_TITLE = "未命名项目"
 const MAX_TITLE_LENGTH = 120
@@ -183,7 +183,9 @@ export type VersionRecord = VersionSummaryRecord & {
 }
 
 function toIsoString(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString()
+  return value instanceof Date
+    ? value.toISOString()
+    : new Date(value).toISOString()
 }
 
 function toProjectSummary(row: ProjectRecord): ProjectSummary {
@@ -354,7 +356,10 @@ export function materializeProposalFiles(
     )
   }
 
-  if (baseVersionId === null || proposal.target.baseVersionId !== baseVersionId) {
+  if (
+    baseVersionId === null ||
+    proposal.target.baseVersionId !== baseVersionId
+  ) {
     throw new ProposalValidationError(
       "TARGET_VERSION_MISMATCH",
       "Staged target baseVersionId does not match the candidate baseVersionId"
@@ -1150,7 +1155,8 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           updatedMessageRows.find(
             (row) =>
               row.requestId === input.requestId && row.role === "assistant"
-          ) ?? (await deps.repo.findAssistantMessage(project.id, input.requestId))
+          ) ??
+          (await deps.repo.findAssistantMessage(project.id, input.requestId))
 
         if (!assistantRow) {
           requestStatus = null
@@ -1341,7 +1347,11 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             baseFiles = baseVersion.files
           }
 
-          const files = materialize(baseFiles, proposal, input.ref.baseVersionId)
+          const files = materialize(
+            baseFiles,
+            proposal,
+            input.ref.baseVersionId
+          )
 
           const newVersion = await tx.insertVersion({
             projectId: input.projectId,

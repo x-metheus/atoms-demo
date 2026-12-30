@@ -1,9 +1,9 @@
-import test from "node:test"
 import assert from "node:assert/strict"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import { createRequire, registerHooks } from "node:module"
 import path from "node:path"
+import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import vm from "node:vm"
 import { parseSync as nativeParseSync } from "oxc-parser"
@@ -87,11 +87,8 @@ const {
   createPreviewBridge,
 } = bridgeModule
 
-const {
-  STORAGE_UNSAVED_WARNING,
-  formatAppStateKey,
-  createAppStateStorage,
-} = storageModule
+const { STORAGE_UNSAVED_WARNING, formatAppStateKey, createAppStateStorage } =
+  storageModule
 
 const { CompilerError, createPreviewCompiler } = compilerModule
 
@@ -169,10 +166,17 @@ test("prebuilt preview-runtime.iife.js exists, parses as valid JS, has no raw </
     repoRoot,
     "src/preview/generated/preview-runtime.iife.js"
   )
-  assert.equal(fs.existsSync(bundlePath), true, "preview-runtime.iife.js must exist")
+  assert.equal(
+    fs.existsSync(bundlePath),
+    true,
+    "preview-runtime.iife.js must exist"
+  )
 
   const bundleCode = fs.readFileSync(bundlePath, "utf8")
-  assert.ok(bundleCode.length > 1000, "preview-runtime.iife.js should be non-trivial")
+  assert.ok(
+    bundleCode.length > 1000,
+    "preview-runtime.iife.js should be non-trivial"
+  )
   assert.equal(
     getPreviewRuntimeBundle(),
     bundleCode,
@@ -231,7 +235,9 @@ test("buildTrustedSrcDoc matches Node SHA-256 exactly, enforces strict CSP, esca
     )
   )
   assert.ok(
-    result.srcDoc.includes(`<div id="root" data-preview-id="preview_main-01"></div>`)
+    result.srcDoc.includes(
+      `<div id="root" data-preview-id="preview_main-01"></div>`
+    )
   )
   assert.ok(result.srcDoc.includes(`<script>${escaped}</script>`))
 
@@ -245,7 +251,9 @@ test("buildTrustedSrcDoc matches Node SHA-256 exactly, enforces strict CSP, esca
   assert.equal(realDoc.scriptHash, realExpectedHash)
   assert.ok(realDoc.srcDoc.includes(`'sha256-${realExpectedHash}'`))
   // User style element must be empty (zero user CSS/JS interpolation).
-  assert.ok(realDoc.srcDoc.includes('<style id="__preview_user_style__"></style>'))
+  assert.ok(
+    realDoc.srcDoc.includes('<style id="__preview_user_style__"></style>')
+  )
 
   // Invalid previewIds must throw.
   for (const badId of [
@@ -374,10 +382,30 @@ test("src/fixtures/board/App.jsx compiles cleanly with oxc-transform and resolve
     ["4. explicit board route", { page: "board" }, tasks, { page: "board" }],
     ["5. unknown page name", { page: "settings" }, tasks, { page: "board" }],
     ["6. detail missing id", { page: "detail" }, tasks, { page: "board" }],
-    ["7. detail empty id", { page: "detail", id: "" }, tasks, { page: "board" }],
-    ["8. detail whitespace id", { page: "detail", id: "   " }, tasks, { page: "board" }],
-    ["9. detail numeric id", { page: "detail", id: 123 }, tasks, { page: "board" }],
-    ["10. detail with non-array tasks", { page: "detail", id: "task-1" }, null, { page: "board" }],
+    [
+      "7. detail empty id",
+      { page: "detail", id: "" },
+      tasks,
+      { page: "board" },
+    ],
+    [
+      "8. detail whitespace id",
+      { page: "detail", id: "   " },
+      tasks,
+      { page: "board" },
+    ],
+    [
+      "9. detail numeric id",
+      { page: "detail", id: 123 },
+      tasks,
+      { page: "board" },
+    ],
+    [
+      "10. detail with non-array tasks",
+      { page: "detail", id: "task-1" },
+      null,
+      { page: "board" },
+    ],
     [
       "11. detail missing id with malformed task entries",
       { page: "detail", id: "task-missing" },
@@ -395,7 +423,11 @@ test("src/fixtures/board/App.jsx compiles cleanly with oxc-transform and resolve
   assert.equal(cases.length, 12)
   for (const [label, routeInput, tasksInput, expected] of cases) {
     // Spread normalizes the VM realm's Object.prototype for assert/strict deepStrictEqual.
-    assert.deepEqual({ ...resolveRoute(routeInput, tasksInput) }, expected, label)
+    assert.deepEqual(
+      { ...resolveRoute(routeInput, tasksInput) },
+      expected,
+      label
+    )
   }
 })
 
@@ -738,7 +770,11 @@ test("createPreviewCompiler waits for ready, handles code errors, and auto-recre
   assert.equal(workers[0].terminated, true)
   assert.equal(workers[0].onmessage, null)
   assert.equal(workers[0].onerror, null)
-  assert.equal(workers.length, 2, "Should automatically recreate worker once on crash")
+  assert.equal(
+    workers.length,
+    2,
+    "Should automatically recreate worker once on crash"
+  )
 
   // Replacement worker handles the next compile cleanly.
   workers[1].emitMessage({ type: "compiler:ready", readyMs: 8.4 })

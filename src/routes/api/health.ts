@@ -1,5 +1,5 @@
-import type {} from "@tanstack/react-start"
 import { createFileRoute } from "@tanstack/react-router"
+import type {} from "@tanstack/react-start"
 import { checkDbHealth } from "@/db/client.server"
 import { jsonResponse } from "@/db/versions.server"
 

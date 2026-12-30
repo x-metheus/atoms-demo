@@ -1,20 +1,14 @@
-import test from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
+import test from "node:test"
 import { parseSync } from "oxc-parser"
-
 import {
-  RESERVED_ICON_ATTR,
-  RESERVED_NODE_ATTR,
-  instrumentProgram,
-  parseAndInstrument,
-  validateAstConstraints,
-} from "../src/preview/instrument.ts"
-import {
-  createInspectorController,
-  resolveInspectableElement,
-} from "../src/preview/inspector.ts"
+  applyElementChange,
+  PatchError,
+  patchRange,
+  validateStylePatch,
+} from "../src/editor/patch.ts"
 import {
   buildElementSelection,
   formatSelectionLabel,
@@ -22,18 +16,23 @@ import {
   requiresAllMatchingConfirmation,
 } from "../src/editor/selection.ts"
 import {
-  PatchError,
-  applyElementChange,
-  patchRange,
-  validateStylePatch,
-} from "../src/editor/patch.ts"
-import {
   MAX_APP_FILE_BYTES,
   validateFullAppFiles,
   verifyAndApplyComponentPatch,
   verifyAndApplyElementPatch,
   verifySelectionOnServer,
 } from "../src/editor/validation.ts"
+import {
+  createInspectorController,
+  resolveInspectableElement,
+} from "../src/preview/inspector.ts"
+import {
+  instrumentProgram,
+  parseAndInstrument,
+  RESERVED_ICON_ATTR,
+  RESERVED_NODE_ATTR,
+  validateAstConstraints,
+} from "../src/preview/instrument.ts"
 
 const BOARD_APP_JSX = readFileSync(
   resolve(process.cwd(), "src/fixtures/board/App.jsx"),

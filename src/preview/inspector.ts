@@ -121,7 +121,7 @@ function updateHighlightOverlay(
   overlay: HighlightOverlay,
   element: Element | null
 ): void {
-  if (!element || !element.isConnected) {
+  if (!element?.isConnected) {
     overlay.box.style.display = "none"
     return
   }

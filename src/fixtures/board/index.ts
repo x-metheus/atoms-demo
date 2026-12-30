@@ -1,6 +1,6 @@
+import type { SeedDefinition, SeedId } from "@/types"
 import boardAppJsx from "./App.jsx?raw"
 import boardStylesCss from "./styles.css?raw"
-import type { SeedDefinition, SeedId } from "@/types"
 
 export const BOARD_SEED: SeedDefinition = {
   id: "board",

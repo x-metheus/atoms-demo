@@ -1,8 +1,8 @@
 import type {
   CandidateRef,
   CompileRequest,
-  CompileSuccessPayload,
   CompilerWorkerOutbound,
+  CompileSuccessPayload,
   Diagnostic,
 } from "@/types"
 

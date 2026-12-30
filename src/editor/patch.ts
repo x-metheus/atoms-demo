@@ -1,4 +1,3 @@
-import { parseSync, visitorKeys } from "oxc-parser"
 import type {
   Expression,
   JSXAttribute,
@@ -7,6 +6,7 @@ import type {
   Node,
   ObjectExpression,
 } from "oxc-parser"
+import { parseSync, visitorKeys } from "oxc-parser"
 import type { BoundTarget, ElementChange, ElementStylePatch } from "@/types"
 import {
   RESERVED_ICON_ATTR,

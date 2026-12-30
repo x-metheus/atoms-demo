@@ -12,8 +12,8 @@ import {
   requireExistingVisitor,
   resolveVisitor,
   signVisitorId,
-  verifyVisitorToken,
   VISITOR_COOKIE_NAME,
+  verifyVisitorToken,
 } from "../src/db/auth.server.ts"
 import { DatabaseNotConfiguredError } from "../src/db/client.server.ts"
 import {
@@ -23,8 +23,8 @@ import {
   createVersionsService,
   mapErrorToResponse,
   materializeProposalFiles,
-  patchRange,
   ProposalValidationError,
+  patchRange,
   pruneExecutionOnTerminal,
   repairDecision,
   toPublicMessage,
@@ -357,10 +357,7 @@ function createInMemoryRepository() {
 
     async markInflightMessageTimedOut(input) {
       const row = state.messages.get(input.id)
-      if (
-        !row ||
-        (row.status !== "generating" && row.status !== "repairing")
-      ) {
+      if (!row || (row.status !== "generating" && row.status !== "repairing")) {
         return null
       }
       row.status = "failed"
@@ -389,8 +386,7 @@ describe("auth.server: signed visitor cookie & scope", () => {
 
     // Flip one character in signature
     const [idPart, sigPart] = token.split(".")
-    const tamperedSig =
-      (sigPart[0] === "A" ? "B" : "A") + sigPart.slice(1)
+    const tamperedSig = (sigPart[0] === "A" ? "B" : "A") + sigPart.slice(1)
     assert.equal(
       verifyVisitorToken(`${idPart}.${tamperedSig}`, TEST_SECRET),
       null
@@ -453,7 +449,10 @@ describe("auth.server: signed visitor cookie & scope", () => {
     const first = resolveVisitor(firstReq, { secret: TEST_SECRET })
     assert.equal(first.isNew, true)
     assert.ok(first.setCookieHeader?.startsWith(`${VISITOR_COOKIE_NAME}=`))
-    assert.equal(requireExistingVisitor(firstReq, { secret: TEST_SECRET }), null)
+    assert.equal(
+      requireExistingVisitor(firstReq, { secret: TEST_SECRET }),
+      null
+    )
 
     const cookiePair = first.setCookieHeader.split(";")[0]
     const secondReq = new Request("http://localhost:3000/api/projects", {
@@ -675,7 +674,12 @@ describe("versions.server: pure helpers", () => {
       "ignore"
     )
     assert.equal(
-      repairDecision(baseRun, { ...baseRef, candidateId: "cand-2" }, true, true),
+      repairDecision(
+        baseRun,
+        { ...baseRef, candidateId: "cand-2" },
+        true,
+        true
+      ),
       "ignore"
     )
 
@@ -699,12 +703,7 @@ describe("versions.server: pure helpers", () => {
       "ignore"
     )
     assert.equal(
-      repairDecision(
-        baseRun,
-        { ...baseRef, baseVersionId: null },
-        true,
-        true
-      ),
+      repairDecision(baseRun, { ...baseRef, baseVersionId: null }, true, true),
       "ignore"
     )
 
@@ -897,7 +896,8 @@ describe("versions.server: pure helpers", () => {
         err.code === "INVALID_PATCH_BOUNDS"
     )
     assert.throws(
-      () => patchRange(SAMPLE_APP_JSX, start, end, "wrong original", replacement),
+      () =>
+        patchRange(SAMPLE_APP_JSX, start, end, "wrong original", replacement),
       (err) =>
         err instanceof ProposalValidationError &&
         err.code === "TARGET_SOURCE_MISMATCH"
@@ -975,7 +975,8 @@ describe("versions.server: pure helpers", () => {
       )
     }
     assert.equal(
-      confirmVersionBodySchema.safeParse({ ...validConfirm, attempt: 2 }).success,
+      confirmVersionBodySchema.safeParse({ ...validConfirm, attempt: 2 })
+        .success,
       false
     )
 
@@ -1128,7 +1129,10 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
             candidateId: candId,
             proposal: {
               kind: "app",
-              files: { "App.jsx": SAMPLE_APP_JSX, "styles.css": SAMPLE_STYLES_CSS },
+              files: {
+                "App.jsx": SAMPLE_APP_JSX,
+                "styles.css": SAMPLE_STYLES_CSS,
+              },
               summary: `Initial ${candId}`,
             },
             toolNames: ["writeApp"],

@@ -121,7 +121,7 @@ export function createAppStateStorage(
       const len = backingStorage.length
       for (let i = 0; i < len; i += 1) {
         const fullKey = backingStorage.key(i)
-        if (!fullKey || !fullKey.startsWith(prefix)) {
+        if (!fullKey?.startsWith(prefix)) {
           continue
         }
         const shortKey = fullKey.slice(prefix.length)
@@ -278,7 +278,7 @@ export function createAppStateStorage(
       const keysToRemove: string[] = []
       for (let i = 0; i < backingStorage.length; i += 1) {
         const k = backingStorage.key(i)
-        if (k && k.startsWith(prefix)) {
+        if (k?.startsWith(prefix)) {
           keysToRemove.push(k)
         }
       }

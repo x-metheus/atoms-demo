@@ -1,5 +1,3 @@
-import previewRuntimeBundle from "./generated/preview-runtime.iife.js?raw"
-import type { AppStateStorage } from "./storage"
 import type {
   HostToPreviewMessage,
   InspectorHit,
@@ -7,6 +5,8 @@ import type {
   PreviewLifecycle,
   PreviewToHostMessage,
 } from "@/types"
+import previewRuntimeBundle from "./generated/preview-runtime.iife.js?raw"
+import type { AppStateStorage } from "./storage"
 
 export interface TrustedSrcDocResult {
   srcDoc: string
@@ -250,9 +250,7 @@ export function sha256Base64(input: string): string {
  * any `</script` sequence case-insensitively so it can never close `<script>`.
  */
 export function escapeInlineScript(runtimeCode: string): string {
-  return runtimeCode
-    .replace(/\r\n?/g, "\n")
-    .replace(/<\/(script)/gi, "<\\/$1")
+  return runtimeCode.replace(/\r\n?/g, "\n").replace(/<\/(script)/gi, "<\\/$1")
 }
 
 /**
