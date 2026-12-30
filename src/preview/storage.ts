@@ -31,6 +31,11 @@ export interface AppStateStorageOptions {
   storage?: StorageLike | null
 }
 
+export interface CrossTabListenerOptions {
+  deferExternalReload?: boolean
+  onExternalChange?: (changedKey: string | null) => void
+}
+
 export interface AppStateStorage {
   readonly visitorScope: string
   readonly projectId: string
@@ -49,7 +54,10 @@ export interface AppStateStorage {
     source?: "local" | "cross-tab"
   ) => AppStateSnapshot
   subscribe: (listener: (event: StorageChangeEvent) => void) => () => void
-  attachCrossTabListener: (target?: Window) => () => void
+  attachCrossTabListener: (
+    target?: Window,
+    options?: CrossTabListenerOptions
+  ) => () => void
 }
 
 function safeClone<T>(value: T): T {
@@ -308,18 +316,27 @@ export function createAppStateStorage(
     return getSnapshot()
   }
 
-  function attachCrossTabListener(target?: Window): () => void {
+  function attachCrossTabListener(
+    target?: Window,
+    { deferExternalReload, onExternalChange }: CrossTabListenerOptions = {}
+  ): () => void {
     const win = target ?? (typeof window !== "undefined" ? window : undefined)
     if (!win) {
       return () => {}
     }
     const handleStorage = (event: StorageEvent) => {
-      if (event.key !== null && !event.key.startsWith(prefix)) {
+      if (
+        (event.storageArea && event.storageArea !== backingStorage) ||
+        (event.key !== null && !event.key.startsWith(prefix))
+      ) {
         return
       }
       const shortKey =
         event.key === null ? null : event.key.slice(prefix.length)
-      reloadFromStorage(shortKey, "cross-tab")
+      onExternalChange?.(shortKey)
+      if (!deferExternalReload) {
+        reloadFromStorage(shortKey, "cross-tab")
+      }
     }
     win.addEventListener("storage", handleStorage)
     return () => {
