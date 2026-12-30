@@ -45,6 +45,7 @@ export type CompileRequest = {
 export type CompileSuccessPayload = {
   js: string
   map: unknown | null
+  instrumentedCode?: string
   elementIndex: ElementMapping[]
   componentIndex: ComponentMapping[]
   durationMs: number

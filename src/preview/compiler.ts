@@ -204,6 +204,7 @@ export function createPreviewCompiler(
           entry.resolve({
             js: msg.js,
             map: msg.map,
+            instrumentedCode: msg.instrumentedCode,
             elementIndex: msg.elementIndex,
             componentIndex: msg.componentIndex,
             durationMs: msg.durationMs,

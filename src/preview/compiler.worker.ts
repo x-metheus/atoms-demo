@@ -206,6 +206,7 @@ workerScope.onmessage = (event: MessageEvent<unknown>) => {
       id: req.id,
       js: output.code,
       map: output.map ?? null,
+      instrumentedCode: instrumented.code,
       elementIndex: instrumented.elementIndex,
       componentIndex: instrumented.componentIndex,
       durationMs,

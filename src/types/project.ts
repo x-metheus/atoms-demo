@@ -64,6 +64,7 @@ export type ServerExecutionRecord = {
   plan?: string[]
   targetKind: TargetKind
   boundSelection?: Selection
+  originalPrompt?: string
   attempt: 0 | 1
   candidateId: string | null
   proposal?: StagedProposal | null
@@ -71,7 +72,12 @@ export type ServerExecutionRecord = {
   diagnostic?: Diagnostic | null
   stopReason?: string
   toolNames: string[]
+  modelCallCount?: number
+  maxModelCalls?: number
+  totalInputTokens?: number
+  totalOutputTokens?: number
   durationMs?: number
+  requestDeadlineAt?: string
   expiresAt?: string
 }
 
@@ -101,6 +107,7 @@ export type PublicMessagePart =
         status: MessageStatus
         versionId?: string | null
         reason?: string
+        message?: string
       }
     }
 
