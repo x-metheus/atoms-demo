@@ -6,6 +6,8 @@ import { z } from "zod"
 import type {
   AppFiles,
   CandidateRef,
+  ChatRequest,
+  ConfirmVersionResponse,
   Diagnostic,
   MessageStatus,
   ProjectSummary,
@@ -20,23 +22,46 @@ import type {
   VersionSnapshot,
   VersionSummary,
 } from "@/types"
+import {
+  evaluateRepairEligibility,
+  sanitizeDiagnostic,
+} from "../agent/diagnostics.ts"
 import { PatchError } from "../editor/patch.ts"
 import {
+  validateAppFileSizes,
   validateFullAppFiles,
   verifyAndApplyComponentPatch,
   verifyAndApplyElementPatch,
+  verifySelectionOnServer,
 } from "../editor/validation.ts"
+import type { getSeed } from "../fixtures/board/index.ts"
+import {
+  isComponentsFeatureEnabled,
+  ModelUnavailableError,
+} from "../lib/env.server.ts"
 import { isValidUuid } from "./auth.server.ts"
 import type { Database } from "./client.server.ts"
 import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
 import { messages, projects, versions } from "./schema.ts"
 
+// Only the Vite server build can import the fixture's ?raw assets. Standalone
+// Node consumers supply getSeed when they need to create a seeded project.
+const loadDefaultSeed = import.meta.env?.SSR
+  ? import.meta.glob<typeof getSeed>("../fixtures/board/index.ts", {
+      eager: true,
+      import: "getSeed",
+    })["../fixtures/board/index.ts"]
+  : undefined
+
 const DEFAULT_UNTITLED_PROJECT_TITLE = "未命名项目"
 const MAX_TITLE_LENGTH = 120
 const DEFAULT_LIST_LIMIT = 20
 const MAX_LIST_LIMIT = 50
-const DEFAULT_REPAIR_TTL_MS = 120_000
-const MAX_DIAGNOSTIC_MESSAGE_LENGTH = 2000
+const ATTEMPT_TTL_MS = 120_000
+const REQUEST_TTL_MS = 180_000
+const MAX_MODEL_CALLS = 4
+export const REPAIR_STARTED = "首次检查失败，正在修复 1/1"
+export { sanitizeDiagnostic }
 
 export const createProjectBodySchema = z
   .object({
@@ -66,11 +91,11 @@ export class ProposalValidationError extends Error {
 }
 
 export class VersionsServiceError extends Error {
-  readonly statusCode: 400 | 404 | 409 | 422 | 503
+  readonly statusCode: 400 | 404 | 409 | 422 | 429 | 503
   readonly code: string
 
   constructor(
-    statusCode: 400 | 404 | 409 | 422 | 503,
+    statusCode: VersionsServiceError["statusCode"],
     code: string,
     message: string
   ) {
@@ -243,6 +268,8 @@ export function pruneExecutionOnTerminal(
     proposal: _proposal,
     failedProposal: _failedProposal,
     diagnostic: _diagnostic,
+    boundSelection: _boundSelection,
+    originalPrompt: _originalPrompt,
     ...kept
   } = exec
 
@@ -366,6 +393,16 @@ export function materializeProposalFiles(
     )
   }
 
+  function localFiles(jsx: string, css: string): AppFiles {
+    const files = { "App.jsx": jsx, "styles.css": css }
+    const validation = validateAppFileSizes(files)
+    if (!validation.ok)
+      throw new ProposalValidationError(
+        "INVALID_APP_FILES",
+        validation.diagnostic.message
+      )
+    return files
+  }
   try {
     if (proposal.kind === "element") {
       const { replacementJsx, patchedJsx } = verifyAndApplyElementPatch(
@@ -383,10 +420,7 @@ export function materializeProposalFiles(
           "Staged element replacement does not match deterministic patch output"
         )
       }
-      return {
-        "App.jsx": patchedJsx,
-        "styles.css": baseFiles["styles.css"],
-      }
+      return localFiles(patchedJsx, baseFiles["styles.css"])
     }
 
     const { patchedJsx } = verifyAndApplyComponentPatch(
@@ -396,10 +430,7 @@ export function materializeProposalFiles(
       proposal.componentName,
       proposal.replacementSource
     )
-    return {
-      "App.jsx": patchedJsx,
-      "styles.css": baseFiles["styles.css"],
-    }
+    return localFiles(patchedJsx, baseFiles["styles.css"])
   } catch (error) {
     if (error instanceof ProposalValidationError) {
       throw error
@@ -411,57 +442,62 @@ export function materializeProposalFiles(
   }
 }
 
-export function sanitizeDiagnostic(diagnostic: Diagnostic): Diagnostic {
-  const sanitizedMessage = String(diagnostic.message)
-    .trim()
-    .slice(0, MAX_DIAGNOSTIC_MESSAGE_LENGTH)
-
-  const sanitized: Diagnostic = {
-    phase: diagnostic.phase,
-    code: diagnostic.code,
-    file: "App.jsx",
-    message: sanitizedMessage,
-  }
-  if (
-    typeof diagnostic.line === "number" &&
-    Number.isInteger(diagnostic.line) &&
-    diagnostic.line >= 1
-  ) {
-    sanitized.line = diagnostic.line
-  }
-  if (
-    typeof diagnostic.column === "number" &&
-    Number.isInteger(diagnostic.column) &&
-    diagnostic.column >= 0
-  ) {
-    sanitized.column = diagnostic.column
-  }
-  return sanitized
-}
-
 function updateStatusPublicPart(
   parts: PublicMessagePart[],
-  statusData: {
-    status: MessageStatus
-    versionId?: string | null
-    reason?: string
-  }
+  data: Extract<PublicMessagePart, { type: "data-status" }>["data"]
 ): PublicMessagePart[] {
   const filtered = parts.filter((part) => part.type !== "data-status")
-  const data: {
-    status: MessageStatus
-    versionId?: string | null
-    reason?: string
-  } = {
-    status: statusData.status,
+  const terminal = ["saved", "failed", "cancelled"].includes(data.status)
+  return [
+    ...filtered.map((part): PublicMessagePart => {
+      if (!terminal || part.type !== "data-repair") return part
+      const saved = data.status === "saved"
+      return {
+        type: "data-repair",
+        data: {
+          attempt: 1,
+          state: saved ? "succeeded" : "failed",
+          message: saved
+            ? "已修复并保存"
+            : data.status === "cancelled"
+              ? "已取消修复"
+              : "修复未成功，已保留上个版本",
+        },
+      }
+    }),
+    { type: "data-status", data },
+  ]
+}
+
+function failedParts(
+  parts: StoredMessageParts,
+  reason: string,
+  message?: string
+): StoredMessageParts {
+  return {
+    publicParts: updateStatusPublicPart(parts.publicParts, {
+      status: "failed",
+      reason,
+      message,
+    }),
+    execution:
+      parts.execution &&
+      pruneExecutionOnTerminal({ ...parts.execution, stopReason: reason }),
   }
-  if (statusData.versionId !== undefined) {
-    data.versionId = statusData.versionId
+}
+
+function requestStatusOf(row: MessageRecord): RequestExecutionStatus {
+  const exec = row.parts.execution
+  return {
+    requestId: row.requestId,
+    status: row.status,
+    baseVersionId: exec?.baseVersionId ?? null,
+    attempt: exec?.attempt ?? 0,
+    candidateId: exec?.candidateId ?? null,
+    versionId: row.versionId,
+    proposal: row.status === "pending" ? (exec?.proposal ?? null) : null,
+    ...(exec?.stopReason ? { stopReason: exec.stopReason } : {}),
   }
-  if (statusData.reason !== undefined) {
-    data.reason = statusData.reason
-  }
-  return [...filtered, { type: "data-status", data }]
 }
 
 export function encodeProjectCursor(
@@ -498,6 +534,17 @@ export function decodeProjectCursor(
 }
 
 export interface VersionsTx {
+  lockVisitor: (visitorId: string) => Promise<void>
+  reclaimExpiredInflightForVisitor: (
+    visitorId: string,
+    now: Date
+  ) => Promise<void>
+  hasInflightForVisitor: (visitorId: string) => Promise<boolean>
+  findUserMessage: (
+    projectId: string,
+    requestId: string
+  ) => Promise<MessageRecord | null>
+  recentMessages: (projectId: string) => Promise<PublicMessage[]>
   insertProject: (input: {
     visitorId: string
     title: string
@@ -505,7 +552,8 @@ export interface VersionsTx {
   }) => Promise<ProjectRecord>
   findProjectForVisitor: (
     projectId: string,
-    visitorId: string
+    visitorId: string,
+    lock?: boolean
   ) => Promise<ProjectRecord | null>
   setProjectCurrentVersion: (
     projectId: string,
@@ -549,7 +597,10 @@ export interface VersionsTx {
 }
 
 export interface VersionsRepository {
-  withTransaction: <T>(fn: (tx: VersionsTx) => Promise<T>) => Promise<T>
+  withTransaction: <T>(
+    fn: (tx: VersionsTx, visitorBusy: boolean) => Promise<T>,
+    visitor?: { id: string; now: () => Date }
+  ) => Promise<T>
   listProjects: (input: {
     visitorId: string
     cursor?: { updatedAt: Date; id: string } | null
@@ -571,6 +622,9 @@ export interface VersionsRepository {
   ) => Promise<MessageRecord | null>
   markInflightMessageTimedOut: (input: {
     id: string
+    status: MessageStatus
+    attempt: 0 | 1
+    expiresAt: string
     parts: StoredMessageParts
   }) => Promise<MessageRecord | null>
 }
@@ -578,7 +632,75 @@ export interface VersionsRepository {
 type DrizzleTxClient = Parameters<Parameters<Database["transaction"]>[0]>[0]
 
 function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
+  const inflight = (visitorId: string) =>
+    and(
+      eq(projects.visitorId, visitorId),
+      eq(messages.role, "assistant"),
+      inArray(messages.status, ["generating", "repairing"])
+    )
   return {
+    async lockVisitor(visitorId) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(
+        hashtext('atoms_visitor_a:' || ${visitorId}),
+        hashtext('atoms_visitor_b:' || ${visitorId})
+      )`)
+    },
+    async reclaimExpiredInflightForVisitor(visitorId, now) {
+      const rows = await tx
+        .select({ id: messages.id, parts: messages.parts })
+        .from(messages)
+        .innerJoin(projects, eq(messages.projectId, projects.id))
+        .where(inflight(visitorId))
+        .for("update", { of: messages })
+      for (const row of rows) {
+        const expiresAt = row.parts.execution?.expiresAt
+        if (expiresAt && Date.parse(expiresAt) <= now.getTime()) {
+          await tx
+            .update(messages)
+            .set({
+              status: "failed",
+              parts: failedParts(row.parts, "EXECUTION_TIMEOUT"),
+            })
+            .where(eq(messages.id, row.id))
+        }
+      }
+    },
+    async hasInflightForVisitor(visitorId) {
+      const rows = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .innerJoin(projects, eq(messages.projectId, projects.id))
+        .where(inflight(visitorId))
+        .limit(1)
+      return rows.length !== 0
+    },
+    async findUserMessage(projectId, requestId) {
+      const [row] = await tx
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.projectId, projectId),
+            eq(messages.requestId, requestId),
+            eq(messages.role, "user")
+          )
+        )
+        .limit(1)
+      return row ?? null
+    },
+    async recentMessages(projectId) {
+      const rows = await tx
+        .select()
+        .from(messages)
+        .where(eq(messages.projectId, projectId))
+        .orderBy(
+          desc(messages.createdAt),
+          asc(messages.role),
+          desc(messages.id)
+        )
+        .limit(4)
+      return rows.reverse().map(toPublicMessage)
+    },
     async insertProject(input) {
       const [row] = await tx
         .insert(projects)
@@ -591,14 +713,15 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
       return row
     },
 
-    async findProjectForVisitor(projectId, visitorId) {
-      const rows = await tx
+    async findProjectForVisitor(projectId, visitorId, lock) {
+      const query = tx
         .select()
         .from(projects)
         .where(
           and(eq(projects.id, projectId), eq(projects.visitorId, visitorId))
         )
         .limit(1)
+      const rows = await (lock ? query.for("no key update") : query)
       return rows.at(0) ?? null
     },
 
@@ -706,8 +829,14 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
 
 export function createDrizzleRepository(db: Database): VersionsRepository {
   return {
-    async withTransaction(fn) {
-      return db.transaction(async (tx) => fn(wrapDrizzleTx(tx)))
+    async withTransaction(fn, visitor) {
+      return db.transaction(async (client) => {
+        const tx = wrapDrizzleTx(client)
+        if (!visitor) return fn(tx, false)
+        await tx.lockVisitor(visitor.id)
+        await tx.reclaimExpiredInflightForVisitor(visitor.id, visitor.now())
+        return fn(tx, await tx.hasInflightForVisitor(visitor.id))
+      })
     },
 
     async listProjects(input) {
@@ -807,7 +936,9 @@ export function createDrizzleRepository(db: Database): VersionsRepository {
         .where(
           and(
             eq(messages.id, input.id),
-            inArray(messages.status, ["generating", "repairing"])
+            eq(messages.status, input.status),
+            sql`${messages.parts} #>> '{execution,attempt}' = ${String(input.attempt)}`,
+            sql`${messages.parts} #>> '{execution,expiresAt}' = ${input.expiresAt}`
           )
         )
         .returning()
@@ -856,30 +987,62 @@ export type ConfirmCandidateInput = {
 }
 
 export type ConfirmCandidateResult =
-  | {
-      status: "saved"
-      versionId: string
-      idempotent: true
-    }
-  | {
-      status: "saved"
-      versionId: string
-      files: AppFiles
-    }
-  | {
-      status: "failed"
-    }
+  | Exclude<ConfirmVersionResponse, { status: "conflict" }>
   | {
       status: "conflict"
       code: "STALE_OR_MISMATCHED_CANDIDATE" | "VERSION_CONFLICT"
     }
 
+type ConfirmationReceipt =
+  | Exclude<ConfirmCandidateResult, { status: "saved" }>
+  | { status: "saved"; versionId: string; files: AppFiles }
+  | { status: "saved"; versionId: string; idempotent: true }
+
+export type BeginChatTurnInput = ChatRequest & {
+  visitorId: string
+  ensureModel?: () => void
+}
+
+export type BeginChatTurnResult =
+  | {
+      action: "replay"
+      requestStatus: RequestExecutionStatus
+      assistantMessage: PublicMessage
+    }
+  | {
+      action: "start"
+      execution: ServerExecutionRecord
+      expiresAt: string
+      baseVersion: VersionSnapshot | null
+      history: PublicMessage[]
+    }
+
+export type InflightRef = {
+  visitorId: string
+  projectId: string
+  requestId: string
+  baseVersionId: string | null
+  attempt: 0 | 1
+  expiresAt: string
+}
+
+export type InflightProgress = {
+  intent?: ServerExecutionRecord["intent"]
+  plan?: string[]
+  parts?: PublicMessagePart[]
+  reserveModelCall?: boolean
+  inputTokens?: number
+  outputTokens?: number
+  durationMs?: number
+}
+
 export type ClaimRepairSlotInput = {
   visitorId: string
   projectId: string
   incoming: CandidateRef
-  codeRelated: boolean
-  withinScope: boolean
+  codeRelated?: boolean
+  withinScope?: boolean
+  ensureModel?: () => void
   diagnostic: Diagnostic
   budgetAvailable?: boolean
   ttlMs?: number
@@ -893,7 +1056,8 @@ export type ClaimRepairSlotResult =
       requestId: string
       baseVersionId: string | null
       attempt: 1
-      failedProposal: StagedProposal | null
+      failedProposal: StagedProposal
+      baseVersion: VersionSnapshot | null
       diagnostic: Diagnostic
       expiresAt: string
       execution: ServerExecutionRecord
@@ -920,11 +1084,6 @@ export type VersionsServiceDeps = {
   generateId?: () => string
 }
 
-async function loadDefaultSeed(seedId: string): Promise<SeedDefinition | null> {
-  const { getSeed } = await import("@/fixtures/board")
-  return getSeed(seedId)
-}
-
 function validateOptionalTitle(rawTitle: string | undefined): string | null {
   if (rawTitle === undefined) {
     return null
@@ -946,19 +1105,451 @@ function assertUuidParam(value: string, code: string, label: string): void {
   }
 }
 
+function uniqueViolation(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  if ("code" in error && error.code === "23505") return true
+  return (
+    "cause" in error && error.cause !== error && uniqueViolation(error.cause)
+  )
+}
+
+function matchesBinding(exec: ServerExecutionRecord, proposal: StagedProposal) {
+  if (proposal.kind !== exec.targetKind) return false
+  const selection = exec.boundSelection
+  if (proposal.kind === "app") return !selection
+  if (
+    !selection ||
+    proposal.target.baseVersionId !== exec.baseVersionId ||
+    proposal.target.start !== selection.start ||
+    proposal.target.end !== selection.end ||
+    proposal.target.originalSource !== selection.originalSource
+  )
+    return false
+  return proposal.kind === "element"
+    ? selection.kind === "element" &&
+        proposal.elementId === selection.elementId &&
+        proposal.scope === selection.scope
+    : selection.kind === "component" &&
+        proposal.componentId === selection.componentId &&
+        proposal.componentName === selection.componentName
+}
+
+function matchesCandidate(row: MessageRecord, ref: CandidateRef) {
+  const exec = row.parts.execution
+  return (
+    row.requestId === ref.requestId &&
+    exec?.baseVersionId === ref.baseVersionId &&
+    exec.attempt === ref.attempt &&
+    exec.candidateId === ref.candidateId
+  )
+}
+
+async function requireProject(
+  tx: VersionsTx,
+  input: { visitorId: string; projectId: string },
+  lock = false
+) {
+  const project = await tx.findProjectForVisitor(
+    input.projectId,
+    input.visitorId,
+    lock
+  )
+  if (!project)
+    throw new VersionsServiceError(
+      404,
+      "PROJECT_NOT_FOUND",
+      "Project not found"
+    )
+  return project
+}
+
+async function loadBaseVersion(tx: VersionsTx, project: ProjectRecord) {
+  if (project.currentVersionId === null) return null
+  const row = await tx.findVersionInProject(
+    project.id,
+    project.currentVersionId
+  )
+  if (!row)
+    throw new VersionsServiceError(
+      409,
+      "VERSION_CONFLICT",
+      "基础版本已失效，请刷新后重试。"
+    )
+  return toVersionSnapshot(row)
+}
+
+function requireVisitorAvailable(busy: boolean) {
+  if (busy)
+    throw new VersionsServiceError(
+      429,
+      "VISITOR_BUSY",
+      "仍有生成任务进行中，请稍后重试。"
+    )
+}
+
+function applyProgress(
+  parts: StoredMessageParts,
+  exec: ServerExecutionRecord,
+  progress: InflightProgress
+): Required<StoredMessageParts> {
+  const publicParts = [...parts.publicParts]
+  const toolNames = [...exec.toolNames]
+  for (const part of progress.parts ?? []) {
+    if (part.type === "data-tool") {
+      const prev = publicParts.findIndex(
+        (p) =>
+          p.type === "data-tool" && p.data.toolCallId === part.data.toolCallId
+      )
+      if (prev >= 0) publicParts.splice(prev, 1)
+      else toolNames.push(part.data.toolName)
+    }
+    publicParts.push(part)
+  }
+  const modelCallCount =
+    (exec.modelCallCount ?? 0) + Number(progress.reserveModelCall ?? false)
+  if (modelCallCount > (exec.maxModelCalls ?? MAX_MODEL_CALLS)) {
+    throw new VersionsServiceError(
+      429,
+      "MODEL_BUDGET_EXHAUSTED",
+      "本轮模型调用次数已达上限。"
+    )
+  }
+  return {
+    publicParts,
+    execution: {
+      ...exec,
+      ...(progress.intent ? { intent: progress.intent } : {}),
+      ...(progress.plan ? { plan: progress.plan } : {}),
+      toolNames,
+      modelCallCount,
+      totalInputTokens:
+        (exec.totalInputTokens ?? 0) + (progress.inputTokens ?? 0),
+      totalOutputTokens:
+        (exec.totalOutputTokens ?? 0) + (progress.outputTokens ?? 0),
+      durationMs: (exec.durationMs ?? 0) + (progress.durationMs ?? 0),
+    },
+  }
+}
+
 export function createVersionsService(deps: VersionsServiceDeps) {
   const resolveSeed = deps.getSeed ?? loadDefaultSeed
   const materialize = deps.materializeProposal ?? materializeProposalFiles
   const now = deps.now ?? (() => new Date())
   const generateId = deps.generateId ?? (() => randomUUID())
 
+  async function withVisitor<T>(
+    visitorId: string,
+    fn: (tx: VersionsTx, busy: boolean) => Promise<T>
+  ) {
+    try {
+      return await deps.repo.withTransaction(fn, { id: visitorId, now })
+    } catch (error) {
+      if (uniqueViolation(error))
+        throw new VersionsServiceError(
+          409,
+          "REQUEST_CONFLICT",
+          "请求已存在或另一个请求正在执行。"
+        )
+      throw error
+    }
+  }
+
+  // Lock the assistant before the project, as in confirmation. A stale callback
+  // must never fail a different attempt, even when it carries the same request ID.
+  async function transition(
+    ref: InflightRef,
+    progress: InflightProgress,
+    next:
+      | { status: "pending"; proposal: StagedProposal }
+      | { status: "answered"; text: string }
+      | { status: "failed"; reason: string; message: string }
+      | { status: "progress" }
+  ) {
+    const row = await deps.repo.withTransaction(async (tx) => {
+      await requireProject(tx, ref)
+      const assistant = await tx.lockAssistantMessage(
+        ref.projectId,
+        ref.requestId
+      )
+      const exec = assistant?.parts.execution
+      if (
+        !assistant ||
+        !exec ||
+        assistant.status !== (ref.attempt === 0 ? "generating" : "repairing") ||
+        exec.attempt !== ref.attempt ||
+        exec.expiresAt !== ref.expiresAt ||
+        exec.baseVersionId !== ref.baseVersionId
+      ) {
+        throw new VersionsServiceError(
+          409,
+          assistant?.status === "cancelled"
+            ? "CANCELLED_BY_USER"
+            : "STALE_ATTEMPT",
+          "请求已结束或已被替换。"
+        )
+      }
+      const project = await requireProject(tx, ref, true)
+      const deadline = exec.requestDeadlineAt
+        ? Math.min(
+            Date.parse(exec.requestDeadlineAt),
+            Date.parse(ref.expiresAt)
+          )
+        : Date.parse(ref.expiresAt)
+      const expired = deadline <= now().getTime()
+      const conflict = project.currentVersionId !== ref.baseVersionId
+      if (expired || conflict) {
+        const reason = conflict ? "VERSION_CONFLICT" : "EXECUTION_TIMEOUT"
+        return tx.updateMessage({
+          id: assistant.id,
+          status: "failed",
+          parts: failedParts(assistant.parts, reason),
+        })
+      }
+      const parts = applyProgress(assistant.parts, exec, progress)
+      if (next.status === "progress")
+        return tx.updateMessage({
+          id: assistant.id,
+          status: assistant.status,
+          parts,
+        })
+      if (next.status === "failed")
+        return tx.updateMessage({
+          id: assistant.id,
+          status: "failed",
+          parts: failedParts(parts, next.reason, next.message),
+        })
+      if (next.status === "pending") {
+        if (!matchesBinding(exec, next.proposal))
+          throw new VersionsServiceError(
+            422,
+            "SCOPE_MISMATCH",
+            "提案超出授权范围。"
+          )
+        parts.execution = {
+          ...parts.execution,
+          candidateId: generateId(),
+          proposal: next.proposal,
+          failedProposal: null,
+          diagnostic: null,
+        }
+      } else {
+        if (ref.attempt !== 0)
+          throw new VersionsServiceError(
+            409,
+            "INVALID_ATTEMPT",
+            "修复必须生成新候选。"
+          )
+        parts.publicParts.push({ type: "text", text: next.text })
+        parts.execution = pruneExecutionOnTerminal(parts.execution)
+      }
+      parts.publicParts = updateStatusPublicPart(parts.publicParts, {
+        status: next.status,
+      })
+      return tx.updateMessage({ id: assistant.id, status: next.status, parts })
+    })
+    if (row.status === "failed" && next.status !== "failed") {
+      const reason = row.parts.execution?.stopReason ?? "EXECUTION_TIMEOUT"
+      throw new VersionsServiceError(
+        409,
+        reason,
+        reason === "VERSION_CONFLICT"
+          ? "项目版本已更新，请刷新后重试。"
+          : "本轮请求已超时。"
+      )
+    }
+    return row
+  }
+
   return {
+    async beginChatTurn(
+      input: BeginChatTurnInput
+    ): Promise<BeginChatTurnResult> {
+      const {
+        visitorId,
+        projectId,
+        requestId,
+        baseVersionId,
+        message,
+        selection,
+        readOnly = false,
+      } = input
+      assertUuidParam(visitorId, "INVALID_VISITOR_ID", "visitorId")
+      assertUuidParam(projectId, "INVALID_PROJECT_ID", "projectId")
+      assertUuidParam(requestId, "INVALID_REQUEST_ID", "requestId")
+      const inputHash = computeInputHash({
+        baseVersionId,
+        message,
+        selection,
+        readOnly,
+      })
+      return withVisitor(visitorId, async (tx, busy) => {
+        await requireProject(tx, input)
+        const previous = await tx.lockAssistantMessage(projectId, requestId)
+        if (previous) {
+          if (previous.parts.execution?.inputHash !== inputHash)
+            throw new VersionsServiceError(
+              409,
+              "REQUEST_CONFLICT",
+              "该请求编号已用于其他内容。"
+            )
+          return {
+            action: "replay",
+            requestStatus: requestStatusOf(previous),
+            assistantMessage: toPublicMessage(previous),
+          }
+        }
+        requireVisitorAvailable(busy)
+        const project = await requireProject(tx, input, true)
+        if (baseVersionId !== project.currentVersionId)
+          throw new VersionsServiceError(
+            409,
+            "VERSION_CONFLICT",
+            "项目版本已更新，请刷新后重试。"
+          )
+        const baseVersion = await loadBaseVersion(tx, project)
+        if (selection) {
+          if (!baseVersion)
+            throw new VersionsServiceError(
+              400,
+              "INVALID_SELECTION",
+              "首次创建时不能附带选区。"
+            )
+          const result = verifySelectionOnServer(
+            baseVersion.files["App.jsx"],
+            baseVersion.id,
+            selection,
+            { componentsEnabled: isComponentsFeatureEnabled() }
+          )
+          if (!result.ok)
+            throw new VersionsServiceError(
+              result.status,
+              result.code,
+              result.message
+            )
+        }
+        input.ensureModel?.()
+        const history = await tx.recentMessages(projectId)
+        const start = now().getTime()
+        const expiresAt = new Date(start + ATTEMPT_TTL_MS).toISOString()
+        const execution: ServerExecutionRecord = {
+          baseVersionId,
+          inputHash,
+          origin: "generate",
+          targetKind: selection?.kind ?? "app",
+          boundSelection: selection,
+          originalPrompt: message,
+          attempt: 0,
+          candidateId: null,
+          toolNames: [],
+          modelCallCount: 0,
+          maxModelCalls: MAX_MODEL_CALLS,
+          durationMs: 0,
+          totalInputTokens: 0,
+          totalOutputTokens: 0,
+          requestDeadlineAt: new Date(start + REQUEST_TTL_MS).toISOString(),
+          expiresAt,
+        }
+        await tx.insertMessage({
+          projectId,
+          requestId,
+          role: "user",
+          parts: { publicParts: [{ type: "text", text: message }] },
+          status: "answered",
+          versionId: null,
+        })
+        await tx.insertMessage({
+          projectId,
+          requestId,
+          role: "assistant",
+          parts: {
+            publicParts: [
+              { type: "data-status", data: { status: "generating" } },
+            ],
+            execution,
+          },
+          status: "generating",
+          versionId: null,
+        })
+        return { action: "start", execution, expiresAt, baseVersion, history }
+      })
+    },
+
+    async updateInflightProgress(ref: InflightRef, progress: InflightProgress) {
+      await transition(ref, progress, { status: "progress" })
+    },
+
+    async stageProposal(
+      ref: InflightRef,
+      proposal: StagedProposal,
+      progress: InflightProgress = {}
+    ): Promise<CandidateRef> {
+      const row = await transition(ref, progress, {
+        status: "pending",
+        proposal,
+      })
+      const candidateId = row.parts.execution?.candidateId
+      if (!candidateId)
+        throw new VersionsServiceError(409, "STALE_ATTEMPT", "候选已失效。")
+      return {
+        requestId: ref.requestId,
+        baseVersionId: ref.baseVersionId,
+        attempt: ref.attempt,
+        candidateId,
+      }
+    },
+
+    async completeReadOnlyTurn(
+      ref: InflightRef,
+      text: string,
+      progress: InflightProgress = {}
+    ) {
+      await transition(ref, progress, { status: "answered", text })
+    },
+
+    async failInflightTurn(
+      ref: InflightRef,
+      reason: string,
+      message: string,
+      progress: InflightProgress = {}
+    ) {
+      const row = await transition(ref, progress, {
+        status: "failed",
+        reason,
+        message,
+      })
+      return row.parts.execution?.stopReason ?? reason
+    },
+
+    async getRequestStatus(input: CancelRequestInput) {
+      const project = await deps.repo.findProjectForVisitor(
+        input.projectId,
+        input.visitorId
+      )
+      if (!project)
+        throw new VersionsServiceError(
+          404,
+          "PROJECT_NOT_FOUND",
+          "Project not found"
+        )
+      const msg = await deps.repo.findAssistantMessage(
+        input.projectId,
+        input.requestId
+      )
+      if (!msg)
+        throw new VersionsServiceError(
+          404,
+          "REQUEST_NOT_FOUND",
+          "Request not found"
+        )
+      return requestStatusOf(msg)
+    },
+
     async createProject(input: CreateProjectInput): Promise<ProjectSummary> {
       assertUuidParam(input.visitorId, "INVALID_VISITOR_ID", "visitorId")
       const validatedTitle = validateOptionalTitle(input.title)
 
       if (input.seedId !== undefined) {
-        const seed = await resolveSeed(input.seedId)
+        const seed = await resolveSeed?.(input.seedId)
         if (!seed) {
           throw new VersionsServiceError(
             400,
@@ -1169,26 +1760,13 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             ? Date.parse(exec.expiresAt)
             : Number.NaN
 
-          if (
-            isInflight &&
-            exec &&
-            !Number.isNaN(expiresAtMs) &&
-            expiresAtMs <= now().getTime()
-          ) {
-            const prunedExec = pruneExecutionOnTerminal({
-              ...exec,
-              stopReason: "EXECUTION_TIMEOUT",
-            })
-            const nextParts: StoredMessageParts = {
-              publicParts: updateStatusPublicPart(
-                assistantRow.parts.publicParts,
-                { status: "failed", reason: "EXECUTION_TIMEOUT" }
-              ),
-              execution: prunedExec,
-            }
+          if (isInflight && exec?.expiresAt && expiresAtMs <= now().getTime()) {
             const timedOutRow = await deps.repo.markInflightMessageTimedOut({
               id: assistantRow.id,
-              parts: nextParts,
+              status: assistantRow.status,
+              attempt: exec.attempt,
+              expiresAt: exec.expiresAt,
+              parts: failedParts(assistantRow.parts, "EXECUTION_TIMEOUT"),
             })
 
             if (timedOutRow) {
@@ -1212,22 +1790,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             }
           }
 
-          const effectiveExec = assistantRow.parts.execution
-          requestStatus = {
-            requestId: assistantRow.requestId,
-            status: assistantRow.status,
-            baseVersionId: effectiveExec?.baseVersionId ?? null,
-            attempt: effectiveExec?.attempt ?? 0,
-            candidateId: effectiveExec?.candidateId ?? null,
-            versionId: assistantRow.versionId,
-            proposal:
-              assistantRow.status === "pending"
-                ? (effectiveExec?.proposal ?? null)
-                : null,
-            ...(effectiveExec?.stopReason
-              ? { stopReason: effectiveExec.stopReason }
-              : {}),
-          }
+          requestStatus = requestStatusOf(assistantRow)
         }
       }
 
@@ -1242,7 +1805,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
     async confirmCandidate(
       input: ConfirmCandidateInput
-    ): Promise<ConfirmCandidateResult> {
+    ): Promise<ConfirmationReceipt> {
       assertUuidParam(input.visitorId, "INVALID_VISITOR_ID", "visitorId")
       assertUuidParam(input.projectId, "INVALID_PROJECT_ID", "projectId")
       assertUuidParam(input.ref.requestId, "INVALID_REQUEST_ID", "requestId")
@@ -1281,11 +1844,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
           const exec = assistantMsg.parts.execution
           const refMatches =
-            exec !== undefined &&
-            assistantMsg.requestId === input.ref.requestId &&
-            exec.baseVersionId === input.ref.baseVersionId &&
-            exec.attempt === input.ref.attempt &&
-            exec.candidateId === input.ref.candidateId
+            exec !== undefined && matchesCandidate(assistantMsg, input.ref)
 
           if (
             assistantMsg.status === "saved" &&
@@ -1309,20 +1868,10 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
           if (input.outcome === "failed") {
             const stopReason = exec.stopReason ?? "CANDIDATE_FAILED"
-            const prunedExec = pruneExecutionOnTerminal({
-              ...exec,
-              stopReason,
-            })
             await tx.updateMessage({
               id: assistantMsg.id,
               status: "failed",
-              parts: {
-                publicParts: updateStatusPublicPart(
-                  assistantMsg.parts.publicParts,
-                  { status: "failed", reason: stopReason }
-                ),
-                execution: prunedExec,
-              },
+              parts: failedParts(assistantMsg.parts, stopReason),
             })
             return { status: "failed" as const }
           }
@@ -1393,7 +1942,29 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           }
         })
       } catch (error) {
-        if (error instanceof VersionConflictRollbackError) {
+        if (
+          error instanceof VersionConflictRollbackError ||
+          uniqueViolation(error)
+        ) {
+          // The losing insert must roll back before we can persist its terminal status.
+          await deps.repo.withTransaction(async (tx) => {
+            await requireProject(tx, input)
+            const row = await tx.lockAssistantMessage(
+              input.projectId,
+              input.ref.requestId
+            )
+            if (row?.status === "pending" && matchesCandidate(row, input.ref)) {
+              await tx.updateMessage({
+                id: row.id,
+                status: "failed",
+                parts: failedParts(
+                  row.parts,
+                  "VERSION_CONFLICT",
+                  "项目版本已更新，请刷新后重试。"
+                ),
+              })
+            }
+          })
           return {
             status: "conflict",
             code: "VERSION_CONFLICT",
@@ -1421,38 +1992,51 @@ export function createVersionsService(deps: VersionsServiceDeps) {
         )
       }
 
-      const budgetAvailable = input.budgetAvailable ?? true
-      const ttlMs = input.ttlMs ?? DEFAULT_REPAIR_TTL_MS
-
-      return deps.repo.withTransaction(async (tx) => {
-        const project = await tx.findProjectForVisitor(
-          input.projectId,
-          input.visitorId
-        )
-        if (!project) {
-          throw new VersionsServiceError(
-            404,
-            "PROJECT_NOT_FOUND",
-            "Project not found"
-          )
-        }
-
+      return withVisitor(input.visitorId, async (tx, busy) => {
+        await requireProject(tx, input)
         const assistantMsg = await tx.lockAssistantMessage(
           input.projectId,
           input.incoming.requestId
         )
-        if (!assistantMsg) {
-          return { action: "ignore" as const }
+        const exec = assistantMsg?.parts.execution
+        if (
+          assistantMsg?.status !== "pending" ||
+          !exec?.candidateId ||
+          !matchesCandidate(assistantMsg, input.incoming)
+        ) {
+          return { action: "ignore" }
         }
-
-        if (project.currentVersionId !== input.incoming.baseVersionId) {
-          return { action: "ignore" as const }
-        }
-
-        const exec = assistantMsg.parts.execution
-        if (!exec || exec.candidateId === null) {
-          return { action: "ignore" as const }
-        }
+        const project = await requireProject(tx, input, true)
+        if (project.currentVersionId !== input.incoming.baseVersionId)
+          return { action: "ignore" }
+        const start = now().getTime()
+        const deadline = exec.requestDeadlineAt
+          ? Date.parse(exec.requestDeadlineAt)
+          : start + ATTEMPT_TTL_MS
+        const modelCallCount = exec.modelCallCount ?? 0
+        const maxModelCalls = Math.min(
+          exec.maxModelCalls ?? MAX_MODEL_CALLS,
+          MAX_MODEL_CALLS
+        )
+        const budgetAvailable =
+          input.budgetAvailable !== false &&
+          modelCallCount < maxModelCalls &&
+          deadline > start
+        const failedProposal = exec.proposal
+        const baseVersion = await loadBaseVersion(tx, project)
+        const eligibility =
+          failedProposal &&
+          evaluateRepairEligibility(
+            input.diagnostic,
+            failedProposal,
+            baseVersion?.files ?? null
+          )
+        const codeRelated = Boolean(
+          eligibility?.codeRelated && input.codeRelated !== false
+        )
+        const withinScope = Boolean(
+          eligibility?.withinScope && input.withinScope !== false
+        )
 
         const runState: RunState = {
           requestId: assistantMsg.requestId,
@@ -1467,15 +2051,19 @@ export function createVersionsService(deps: VersionsServiceDeps) {
         const decision = repairDecision(
           runState,
           input.incoming,
-          input.codeRelated,
-          input.withinScope
+          codeRelated,
+          withinScope
         )
 
         if (decision === "ignore") {
           return { action: "ignore" as const }
         }
 
-        if (decision === "stop") {
+        if (
+          decision === "stop" ||
+          !failedProposal ||
+          !eligibility?.diagnostic
+        ) {
           const stopReason =
             exec.origin !== "generate"
               ? "RESTORE_NOT_REPAIRABLE"
@@ -1483,35 +2071,32 @@ export function createVersionsService(deps: VersionsServiceDeps) {
                 ? "REPAIR_LIMIT_REACHED"
                 : !budgetAvailable
                   ? "REPAIR_BUDGET_EXHAUSTED"
-                  : !input.codeRelated
+                  : !codeRelated
                     ? "NON_CODE_ERROR"
-                    : !input.withinScope
+                    : !withinScope
                       ? "OUT_OF_SCOPE_ERROR"
                       : "REPAIR_STOPPED"
-
-          const prunedExec = pruneExecutionOnTerminal({
-            ...exec,
-            stopReason,
-          })
 
           await tx.updateMessage({
             id: assistantMsg.id,
             status: "failed",
-            parts: {
-              publicParts: updateStatusPublicPart(
-                assistantMsg.parts.publicParts,
-                { status: "failed", reason: stopReason }
-              ),
-              execution: prunedExec,
-            },
+            parts: failedParts(assistantMsg.parts, stopReason),
           })
 
           return { action: "stop" as const, stopReason }
         }
 
-        const sanitizedDiagnostic = sanitizeDiagnostic(input.diagnostic)
-        const expiresAt = new Date(now().getTime() + ttlMs).toISOString()
-        const failedProposal = exec.proposal ?? null
+        requireVisitorAvailable(busy)
+        input.ensureModel?.()
+        const user = exec.originalPrompt
+          ? null
+          : await tx.findUserMessage?.(project.id, assistantMsg.requestId)
+        const originalPrompt =
+          exec.originalPrompt ??
+          user?.parts.publicParts.find((part) => part.type === "text")?.text
+        const expiresAt = new Date(
+          Math.min(deadline, start + (input.ttlMs ?? ATTEMPT_TTL_MS))
+        ).toISOString()
 
         const nextExec: ServerExecutionRecord = {
           ...exec,
@@ -1519,7 +2104,11 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           candidateId: null,
           failedProposal,
           proposal: null,
-          diagnostic: sanitizedDiagnostic,
+          diagnostic: eligibility.diagnostic,
+          originalPrompt,
+          modelCallCount,
+          maxModelCalls,
+          requestDeadlineAt: new Date(deadline).toISOString(),
           expiresAt,
         }
 
@@ -1527,7 +2116,20 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           id: assistantMsg.id,
           status: "repairing",
           parts: {
-            publicParts: assistantMsg.parts.publicParts,
+            publicParts: updateStatusPublicPart(
+              [
+                ...assistantMsg.parts.publicParts,
+                {
+                  type: "data-repair",
+                  data: {
+                    attempt: 1,
+                    state: "repairing",
+                    message: REPAIR_STARTED,
+                  },
+                },
+              ],
+              { status: "repairing" }
+            ),
             execution: nextExec,
           },
         })
@@ -1537,8 +2139,12 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           requestId: assistantMsg.requestId,
           baseVersionId: exec.baseVersionId,
           attempt: 1 as const,
+          baseVersion,
           failedProposal,
-          diagnostic: sanitizedDiagnostic,
+          diagnostic:
+            input.codeRelated === undefined
+              ? eligibility.diagnostic
+              : sanitizeDiagnostic(input.diagnostic),
           expiresAt,
           execution: nextExec,
         }
@@ -1626,7 +2232,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
 export type VersionsService = ReturnType<typeof createVersionsService>
 
-function getDefaultService(): VersionsService {
+export function getDefaultService(): VersionsService {
   const db = getDb()
   return createVersionsService({ repo: createDrizzleRepository(db) })
 }
@@ -1650,9 +2256,24 @@ export async function getProjectDetail(
 }
 
 export async function confirmCandidate(
-  input: ConfirmCandidateInput
+  input: ConfirmCandidateInput,
+  repo = createDrizzleRepository(getDb())
 ): Promise<ConfirmCandidateResult> {
-  return getDefaultService().confirmCandidate(input)
+  const result = await createVersionsService({ repo }).confirmCandidate(input)
+  if (result.status !== "saved" || !("idempotent" in result)) return result
+  // Versions are immutable. Hydrate a replay after releasing the assistant lock,
+  // using the confirmed ID even if the project has since advanced.
+  const version = await repo.findVersionInProject(
+    input.projectId,
+    result.versionId
+  )
+  if (!version)
+    throw new VersionsServiceError(
+      404,
+      "VERSION_NOT_FOUND",
+      "Version not found in project"
+    )
+  return { ...result, files: version.files }
 }
 
 export async function claimRepairSlot(
@@ -1741,6 +2362,12 @@ export function mapErrorToResponse(
   if (error instanceof VersionsServiceError) {
     return errorResponse(error.statusCode, error.code, error.message, init)
   }
+  if (error instanceof PatchError)
+    return errorResponse(error.status, error.code, error.message, init)
+  if (error instanceof ModelUnavailableError)
+    return errorResponse(503, error.code, error.message, init)
+  if (uniqueViolation(error))
+    return errorResponse(409, "REQUEST_CONFLICT", "请求已存在。", init)
   if (error instanceof ProposalValidationError) {
     return errorResponse(422, error.code, error.message, init)
   }

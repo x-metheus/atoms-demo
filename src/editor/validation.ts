@@ -36,7 +36,7 @@ function utf8ByteLength(text: string): number {
 export type ValidateAppFilesResult =
   { ok: true } | { ok: false; diagnostic: Diagnostic }
 
-export function validateFullAppFiles(files: AppFiles): ValidateAppFilesResult {
+export function validateAppFileSizes(files: AppFiles): ValidateAppFilesResult {
   if (
     typeof files["App.jsx"] !== "string" ||
     typeof files["styles.css"] !== "string"
@@ -52,7 +52,9 @@ export function validateFullAppFiles(files: AppFiles): ValidateAppFilesResult {
     }
   }
 
-  if (utf8ByteLength(files["App.jsx"]) > MAX_APP_FILE_BYTES) {
+  const jsxBytes = utf8ByteLength(files["App.jsx"])
+  const cssBytes = utf8ByteLength(files["styles.css"])
+  if (jsxBytes > MAX_APP_FILE_BYTES) {
     return {
       ok: false,
       diagnostic: {
@@ -64,7 +66,7 @@ export function validateFullAppFiles(files: AppFiles): ValidateAppFilesResult {
     }
   }
 
-  if (utf8ByteLength(files["styles.css"]) > MAX_APP_FILE_BYTES) {
+  if (cssBytes > MAX_APP_FILE_BYTES) {
     return {
       ok: false,
       diagnostic: {
@@ -76,6 +78,24 @@ export function validateFullAppFiles(files: AppFiles): ValidateAppFilesResult {
     }
   }
 
+  if (jsxBytes + cssBytes > MAX_APP_FILE_BYTES) {
+    return {
+      ok: false,
+      diagnostic: {
+        phase: "compile",
+        code: "JSX_TRANSFORM",
+        file: "App.jsx",
+        message: "App.jsx 与 styles.css 总体积超过 128 KiB 上限。",
+      },
+    }
+  }
+
+  return { ok: true }
+}
+
+export function validateFullAppFiles(files: AppFiles): ValidateAppFilesResult {
+  const sizes = validateAppFileSizes(files)
+  if (!sizes.ok) return sizes
   const parsed = parseSync("App.jsx", files["App.jsx"], {
     lang: "jsx",
     sourceType: "unambiguous",
