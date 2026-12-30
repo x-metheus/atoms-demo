@@ -2,11 +2,29 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowLeftIcon,
   CodeXmlIcon,
+  HistoryIcon,
   MonitorIcon,
   MousePointer2Icon,
 } from "lucide-react"
+import { useState } from "react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemTitle,
+} from "@/components/ui/item"
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverHeader,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
@@ -26,14 +44,107 @@ const statusLabels: Record<WorkspaceStageStatus, string | null> = {
   error: "预览异常",
 }
 
+const versionDate = new Intl.DateTimeFormat("zh-CN", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "Asia/Shanghai",
+})
+
+function VersionHistory({
+  versionLabel,
+  versions,
+  activeVersionId,
+  onRestoreVersion,
+  isBusy,
+}: Pick<
+  WorkspaceToolbarProps,
+  | "versionLabel"
+  | "versions"
+  | "activeVersionId"
+  | "onRestoreVersion"
+  | "isBusy"
+>) {
+  const [open, setOpen] = useState(false)
+  if (!versions?.length || !onRestoreVersion)
+    return versionLabel && <Badge variant="outline">{versionLabel}</Badge>
+
+  return (
+    <Popover open={open} onOpenChange={setOpen}>
+      <PopoverTrigger render={<Button variant="outline" size="xs" />}>
+        <HistoryIcon data-icon="inline-start" />
+        <span className="sr-only">版本历史</span>
+        {versionLabel}
+      </PopoverTrigger>
+      <PopoverContent
+        align="start"
+        className="max-h-(--available-height) w-88 max-w-(--available-width)"
+      >
+        <PopoverHeader>
+          <PopoverTitle>版本历史</PopoverTitle>
+          <PopoverDescription>
+            恢复会将历史源码保存为新版本，保留当前的任务和备注。
+          </PopoverDescription>
+        </PopoverHeader>
+        <Separator />
+        <ItemGroup className="max-h-[55dvh] min-h-0 overflow-y-auto">
+          {versions.map((version, index) => {
+            const current = version.id === activeVersionId
+            const label = `v${versions.length - index}`
+            return (
+              <Item
+                key={version.id}
+                size="xs"
+                variant={current ? "muted" : "default"}
+              >
+                <ItemContent className="min-w-0">
+                  <ItemTitle>
+                    {label}
+                    {current && <Badge variant="secondary">当前</Badge>}
+                  </ItemTitle>
+                  <ItemDescription
+                    className="wrap-anywhere"
+                    title={version.summary}
+                  >
+                    {version.summary}
+                  </ItemDescription>
+                  <ItemDescription>
+                    <time dateTime={version.createdAt}>
+                      {versionDate.format(new Date(version.createdAt))}
+                    </time>
+                  </ItemDescription>
+                </ItemContent>
+                {!current && (
+                  <ItemActions>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={isBusy}
+                      onClick={() => {
+                        setOpen(false)
+                        onRestoreVersion(version.id)
+                      }}
+                    >
+                      恢复此版本<span className="sr-only"> {label}</span>
+                    </Button>
+                  </ItemActions>
+                )}
+              </Item>
+            )
+          })}
+        </ItemGroup>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
 export function WorkspaceToolbar({
   projectTitle,
-  versionLabel,
   mode,
   onModeChange,
   stageStatus,
   hasFiles,
   canSelect,
+  ...history
 }: WorkspaceToolbarProps) {
   const label = statusLabels[stageStatus]
   return (
@@ -52,7 +163,7 @@ export function WorkspaceToolbar({
         <h1 className="truncate text-sm font-medium" title={projectTitle}>
           {projectTitle}
         </h1>
-        {versionLabel && <Badge variant="outline">{versionLabel}</Badge>}
+        <VersionHistory {...history} />
       </div>
       <div aria-live="polite" className="flex items-center">
         {label && (
