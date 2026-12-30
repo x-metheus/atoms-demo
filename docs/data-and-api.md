@@ -19,8 +19,10 @@ Authoritative modules: `src/db/{schema.ts,client.server.ts,auth.server.ts,versio
 
 ## Version Transactions & Redaction (`src/db/versions.server.ts`)
 
-- `confirmCandidate` locks with `FOR UPDATE`, replays idempotently, and uses `IS NOT DISTINCT FROM` optimistic locking (409 conflict rollback).
-- Always strip internal `parts.execution` via `toPublicMessage` before sending messages to clients.
+- `beginChatTurn`, `claimRepairSlot`, and `createRestoreProposal` serialize per-visitor state transitions using PostgreSQL `pg_advisory_xact_lock`, reclaim expired inflight turns, and enforce single-inflight concurrency.
+- `confirmCandidate` locks with `FOR UPDATE`, replays idempotently (hydrating confirmed `files`), uses `IS NOT DISTINCT FROM` optimistic locking (409 conflict rollback + stale pending cleanup), and validates materialized files on the server.
+- `createRestoreProposal` stages `origin: "restore"` candidates that confirm through `/api/projects/$id/versions` and never allow model auto-repair (`RESTORE_NOT_REPAIRABLE`).
+- Always strip internal `parts.execution` via `toPublicMessage` before sending messages to clients, and strip temporary source/prompt/diagnostic fields via `pruneExecutionOnTerminal`.
 
 ## Implemented API Routes (`src/routes/api/`)
 
@@ -28,3 +30,5 @@ Authoritative modules: `src/db/{schema.ts,client.server.ts,auth.server.ts,versio
 - `GET /api/projects`, `POST /api/projects`
 - `GET /api/projects/$id`
 - `POST /api/projects/$id/versions`
+- `POST /api/projects/$id/restore`
+- `POST /api/chat`, `POST /api/chat/repair`, `POST /api/chat/cancel`

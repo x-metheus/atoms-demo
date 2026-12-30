@@ -130,6 +130,7 @@ export type PublicMessage = {
 export type RequestExecutionStatus = {
   requestId: string
   status: MessageStatus
+  origin?: ExecutionOrigin
   baseVersionId: string | null
   attempt: 0 | 1
   candidateId: string | null

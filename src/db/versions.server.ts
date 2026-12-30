@@ -561,6 +561,7 @@ function requestStatusOf(row: MessageRecord): RequestExecutionStatus {
   return {
     requestId: row.requestId,
     status: row.status,
+    ...(exec?.origin ? { origin: exec.origin } : {}),
     baseVersionId: exec?.baseVersionId ?? null,
     attempt: exec?.attempt ?? 0,
     candidateId: exec?.candidateId ?? null,
