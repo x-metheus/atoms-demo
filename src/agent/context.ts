@@ -1,11 +1,13 @@
 import { Buffer } from "node:buffer"
 import { type JSXElement, parseSync, Visitor } from "oxc-parser"
+import type { VersionDiffSummary } from "../types/api.ts"
 import type {
   PublicMessage,
   StagedProposal,
   VersionSnapshot,
 } from "../types/project.ts"
 import type {
+  ComponentSelection,
   Diagnostic,
   ElementSelection,
   Intent,
@@ -154,12 +156,76 @@ function elementEvidence(jsx: string, selection: ElementSelection) {
   }
 }
 
+function componentEvidence(jsx: string, selection: ComponentSelection) {
+  const { program } = parseSync("App.jsx", jsx, {
+    lang: "jsx",
+    sourceType: "unambiguous",
+  })
+  const fn = program.body.find(
+    (node) => node.start === selection.start && node.end === selection.end
+  )
+  if (fn?.type !== "FunctionDeclaration") return
+
+  const props = new Set<string>()
+  const first = fn.params[0]
+  const parameter = first?.type === "AssignmentPattern" ? first.left : first
+  if (parameter?.type === "ObjectPattern") {
+    for (const prop of parameter.properties) {
+      if (
+        prop.type === "Property" &&
+        !prop.computed &&
+        prop.key.type === "Identifier"
+      )
+        props.add(prop.key.name)
+    }
+  }
+  // Only share names from the enclosing file, never sibling declarations or values.
+  const topLevel = new Set(["React", "useAppState"])
+  for (const node of program.body) {
+    if (node === fn) continue
+    if (node.type === "FunctionDeclaration" && node.id)
+      topLevel.add(node.id.name)
+    if (node.type === "VariableDeclaration") {
+      for (const { id } of node.declarations) {
+        if (id.type === "Identifier") topLevel.add(id.name)
+      }
+    }
+  }
+  const dependencies = new Set<string>()
+  new Visitor({
+    Identifier({ name }) {
+      if (topLevel.has(name)) dependencies.add(name)
+    },
+    JSXOpeningElement({ name }) {
+      if (name.type === "JSXIdentifier" && topLevel.has(name.name))
+        dependencies.add(name.name)
+    },
+    MemberExpression({ object, property, computed }) {
+      if (
+        parameter?.type === "Identifier" &&
+        object.type === "Identifier" &&
+        object.name === parameter.name &&
+        !computed &&
+        property.type === "Identifier"
+      )
+        props.add(property.name)
+    },
+  }).visit({ ...program, body: [fn] })
+  return {
+    parameters: fn.params.map(({ start, end }) => jsx.slice(start, end)),
+    props: [...props],
+    callbacks: [...props].filter((name) => /^on[A-Z]/.test(name)),
+    dependencies: [...dependencies],
+  }
+}
+
 export type AgentContextInput = {
   message: string
   intent: Intent
   history: PublicMessage[]
   selection?: Selection
   baseVersion: VersionSnapshot | null
+  parentVersionDiff?: VersionDiffSummary
   repair?: { failedProposal: StagedProposal; diagnostic: Diagnostic }
   maxContextBytes?: number
 }
@@ -184,8 +250,14 @@ export function buildAgentContext(input: AgentContextInput) {
     target,
     scope: selection?.scope,
     element,
+    parentVersionDiff:
+      intent === "answer" ? input.parentVersionDiff : undefined,
     component:
       selection?.kind === "component" ? selection.componentName : undefined,
+    componentContext:
+      selection?.kind === "component" && baseVersion
+        ? componentEvidence(baseVersion.files["App.jsx"], selection)
+        : undefined,
     originalComponent:
       repair && selection?.kind === "component"
         ? selection.originalSource

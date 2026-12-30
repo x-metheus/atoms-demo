@@ -801,7 +801,12 @@ it("HTTP rejects invalid origin, visitor, request fields, disabled components an
     { selection, baseVersionId: null },
     { messages: [] },
     { selection: { ...selection, offset: 12 } },
-    {
+  ])
+    assert.equal((await s.chat(input)).status, 400)
+  const original = process.env.ATOMS_ENABLE_COMPONENTS
+  try {
+    process.env.ATOMS_ENABLE_COMPONENTS = "false"
+    const disabled = await s.chat({
       selection: {
         kind: "component",
         componentName: "App",
@@ -812,9 +817,13 @@ it("HTTP rejects invalid origin, visitor, request fields, disabled components an
         originalSource: "x",
         scope: "all-matching",
       },
-    },
-  ])
-    assert.equal((await s.chat(input)).status, 400)
+    })
+    assert.equal(disabled.status, 400)
+    assert.equal((await disabled.json()).error.code, "COMPONENT_EDIT_DISABLED")
+  } finally {
+    if (original === undefined) delete process.env.ATOMS_ENABLE_COMPONENTS
+    else process.env.ATOMS_ENABLE_COMPONENTS = original
+  }
   assert.equal(
     (await s.chat({ selection: { ...selection, originalSource: "forged" } }))
       .status,

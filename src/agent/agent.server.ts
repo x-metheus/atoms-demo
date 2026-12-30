@@ -20,10 +20,14 @@ import {
   jsonResponse,
   mapErrorToResponse,
   REPAIR_STARTED,
+  readJsonBody,
   type VersionsService,
   VersionsServiceError,
 } from "../db/versions.server.ts"
-import { MAX_APP_FILE_BYTES } from "../editor/validation.ts"
+import {
+  MAX_APP_FILE_BYTES,
+  verifyAndApplyComponentPatch,
+} from "../editor/validation.ts"
 import { getModelEnv, isComponentsFeatureEnabled } from "../lib/env.server.ts"
 import type {
   ChatJsonFallbackResponse,
@@ -272,6 +276,15 @@ async function executeTurn(run: Run, send: Send, signal: AbortSignal) {
       pending.parts = [plan]
       send(plan)
     }
+    // Global writes already require readApp. Offer the optional directory read
+    // for component requests, otherwise keep the fourth call free for repair.
+    if (
+      !repair &&
+      intent === "update" &&
+      policy.write === "writeApp" &&
+      !/组件|目录|页面|component|\bpages?\b/iu.test(message)
+    )
+      policy.reads = ["readApp"]
     const calledReads = new Set<string>()
     const repairContext = repair
       ? getDiagnostics(execution, policy, calledReads, send)
@@ -282,6 +295,10 @@ async function executeTurn(run: Run, send: Send, signal: AbortSignal) {
       intent,
       selection,
       baseVersion,
+      parentVersionDiff:
+        intent === "answer" && baseVersion
+          ? await service.getParentVersionDiff(baseVersion)
+          : undefined,
       history,
       repair: repairContext,
       maxContextBytes: run.maxContextBytes,
@@ -353,6 +370,19 @@ async function executeTurn(run: Run, send: Send, signal: AbortSignal) {
     if (fault) throw fault
     signal.throwIfAborted()
     if (proposal) {
+      if (proposal.kind === "component") {
+        if (!baseVersion) throw new InvalidToolBatchError()
+        // Preview and diagnostic ranges must use the exact declaration that
+        // confirmation materializes, including the original header.
+        const { replacementSource } = verifyAndApplyComponentPatch(
+          baseVersion.files["App.jsx"],
+          baseVersion.id,
+          proposal.target,
+          proposal.componentName,
+          proposal.replacementSource
+        )
+        proposal = { ...proposal, replacementSource }
+      }
       const candidate = await service.stageProposal(ref, proposal, pending)
       send({ type: "data-proposal", data: { ref: candidate, proposal } })
       send({ type: "data-status", data: { status: "pending" } })
@@ -519,9 +549,11 @@ async function startRepair(
       status: "failed",
       stopReason: claim.stopReason,
       message:
-        claim.stopReason === "REPAIR_BUDGET_EXHAUSTED"
-          ? "本轮修复预算已用完。"
-          : "无法将错误归因于本轮修改，已停止自动修复。",
+        claim.stopReason === "RESTORE_NOT_REPAIRABLE"
+          ? "历史版本无法自动修复，请选择其他版本或手动修改。"
+          : claim.stopReason === "REPAIR_BUDGET_EXHAUSTED"
+            ? "本轮修复预算已用完。"
+            : "无法将错误归因于本轮修改，已停止自动修复。",
     } satisfies ChatJsonFallbackResponse)
   }
   return streamTurn({
@@ -543,43 +575,6 @@ async function startRepair(
   })
 }
 
-async function readBody(request: Request, maxBytes: number): Promise<unknown> {
-  const tooLarge = new VersionsServiceError(
-    400,
-    "REQUEST_TOO_LARGE",
-    "请求体超过大小限制。"
-  )
-  if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge
-  const reader = request.body?.getReader()
-  if (!reader)
-    throw new VersionsServiceError(400, "INVALID_JSON", "请求体不能为空。")
-  const decoder = new TextDecoder("utf-8", { fatal: true })
-  let bytes = 0
-  let text = ""
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      bytes += value.byteLength
-      if (bytes > maxBytes) {
-        await reader.cancel()
-        throw tooLarge
-      }
-      text += decoder.decode(value, { stream: true })
-    }
-    return JSON.parse(text + decoder.decode())
-  } catch (error) {
-    if (error instanceof VersionsServiceError) throw error
-    throw new VersionsServiceError(
-      400,
-      "INVALID_JSON",
-      "Request body must be valid JSON"
-    )
-  } finally {
-    reader.releaseLock()
-  }
-}
-
 export async function handleChatPost(
   request: Request,
   operation: "chat" | "repair" | "cancel",
@@ -593,7 +588,7 @@ export async function handleChatPost(
     if (!visitor)
       return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
     // An escaped selection can be up to six JSON bytes per source byte.
-    const raw = await readBody(
+    const raw = await readJsonBody(
       request,
       operation === "chat" ? 8 * MAX_APP_FILE_BYTES : 32 * 1024
     )

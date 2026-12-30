@@ -60,5 +60,5 @@ export function getModelEnv(): ModelEnvConfig {
 
 export function isComponentsFeatureEnabled(): boolean {
   ensureLocalEnvLoaded()
-  return process.env.ATOMS_ENABLE_COMPONENTS === "true"
+  return process.env.ATOMS_ENABLE_COMPONENTS !== "false"
 }
