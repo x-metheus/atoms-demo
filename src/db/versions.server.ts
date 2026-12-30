@@ -14,11 +14,14 @@ import type {
   PublicMessage,
   PublicMessagePart,
   RequestExecutionStatus,
+  RestoreProposalResponse,
+  RestoreRequest,
   RunState,
   SeedDefinition,
   ServerExecutionRecord,
   StagedProposal,
   StoredMessageParts,
+  VersionDiffSummary,
   VersionSnapshot,
   VersionSummary,
 } from "@/types"
@@ -39,6 +42,7 @@ import {
   isComponentsFeatureEnabled,
   ModelUnavailableError,
 } from "../lib/env.server.ts"
+import { parseAndInstrument } from "../preview/instrument.ts"
 import { isValidUuid } from "./auth.server.ts"
 import type { Database } from "./client.server.ts"
 import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
@@ -69,6 +73,12 @@ export const createProjectBodySchema = z
     seedId: z.literal("board").optional(),
   })
   .strict()
+
+export const restoreBodySchema = z.strictObject({
+  requestId: z.uuid(),
+  baseVersionId: z.uuid().nullable(),
+  sourceVersionId: z.uuid(),
+})
 
 export const confirmVersionBodySchema = z
   .object({
@@ -242,6 +252,66 @@ function toVersionSnapshot(row: VersionRecord): VersionSnapshot {
       "styles.css": row.files["styles.css"],
     },
   }
+}
+
+function componentSources(version: VersionSnapshot) {
+  const jsx = version.files["App.jsx"]
+  const parsed = parseAndInstrument(jsx, version.id, {
+    includeComponents: true,
+  })
+  if (!parsed.ok) return null
+  const sources = new Map<string, string>()
+  for (const { name, start, end } of parsed.componentIndex) {
+    // Multiple declarations with one name cannot be matched reliably.
+    if (sources.has(name)) return null
+    sources.set(name, jsx.slice(start, end))
+  }
+  return sources
+}
+
+export function computeVersionDiffSummary(
+  current: VersionSnapshot,
+  parent: VersionSnapshot | null
+): VersionDiffSummary {
+  const result: VersionDiffSummary = {
+    currentVersionId: current.id,
+    parentVersionId: parent?.id ?? null,
+    hasParent: parent !== null,
+    jsxChanged: false,
+    cssChanged: false,
+    addedComponents: [],
+    removedComponents: [],
+    modifiedComponents: [],
+    summaryText: "当前版本是首个版本，没有可比较的上一个父版本。",
+  }
+  if (!parent) return result
+
+  result.jsxChanged = current.files["App.jsx"] !== parent.files["App.jsx"]
+  result.cssChanged = current.files["styles.css"] !== parent.files["styles.css"]
+  const details = [result.jsxChanged ? "App.jsx 已修改" : "App.jsx 未变化"]
+  if (result.jsxChanged) {
+    const before = componentSources(parent)
+    const after = componentSources(current)
+    if (before && after) {
+      for (const [name, source] of after) {
+        if (!before.has(name)) result.addedComponents.push(name)
+        else if (before.get(name) !== source)
+          result.modifiedComponents.push(name)
+      }
+      for (const name of before.keys()) {
+        if (!after.has(name)) result.removedComponents.push(name)
+      }
+      if (result.addedComponents.length)
+        details.push(`新增组件 ${result.addedComponents.join("、")}`)
+      if (result.removedComponents.length)
+        details.push(`移除组件 ${result.removedComponents.join("、")}`)
+      if (result.modifiedComponents.length)
+        details.push(`修改组件 ${result.modifiedComponents.join("、")}`)
+    }
+  }
+  details.push(result.cssChanged ? "styles.css 已修改" : "styles.css 未变化")
+  result.summaryText = `${details.join("，")}。`
+  return result
 }
 
 export function toPublicMessage(row: MessageRecord): PublicMessage {
@@ -977,6 +1047,11 @@ export type ProjectDetailResult = {
   versions: VersionSummary[]
   messages: PublicMessage[]
   requestStatus?: RequestExecutionStatus | null
+}
+
+export type CreateRestoreProposalInput = RestoreRequest & {
+  visitorId: string
+  projectId: string
 }
 
 export type ConfirmCandidateInput = {
@@ -1803,6 +1878,151 @@ export function createVersionsService(deps: VersionsServiceDeps) {
       }
     },
 
+    // baseVersion is the server-owned snapshot returned by beginChatTurn.
+    async getParentVersionDiff(baseVersion: VersionSnapshot) {
+      const parent = baseVersion.parentId
+        ? await deps.repo.findVersionInProject(
+            baseVersion.projectId,
+            baseVersion.parentId
+          )
+        : null
+      const diff = computeVersionDiffSummary(
+        baseVersion,
+        parent ? toVersionSnapshot(parent) : null
+      )
+      if (baseVersion.parentId && !parent)
+        diff.summaryText = "未找到同一项目的父版本，无法比较版本差异。"
+      return diff
+    },
+
+    async createRestoreProposal(
+      input: CreateRestoreProposalInput
+    ): Promise<RestoreProposalResponse> {
+      const {
+        visitorId,
+        projectId,
+        requestId,
+        baseVersionId,
+        sourceVersionId,
+      } = input
+      assertUuidParam(visitorId, "INVALID_VISITOR_ID", "visitorId")
+      assertUuidParam(projectId, "INVALID_PROJECT_ID", "projectId")
+      assertUuidParam(requestId, "INVALID_REQUEST_ID", "requestId")
+      if (baseVersionId !== null)
+        assertUuidParam(
+          baseVersionId,
+          "INVALID_BASE_VERSION_ID",
+          "baseVersionId"
+        )
+      assertUuidParam(
+        sourceVersionId,
+        "INVALID_SOURCE_VERSION_ID",
+        "sourceVersionId"
+      )
+      const inputHash = computeInputHash({
+        origin: "restore",
+        baseVersionId,
+        sourceVersionId,
+      })
+      return withVisitor(visitorId, async (tx, busy) => {
+        await requireProject(tx, input)
+        const previous = await tx.lockAssistantMessage(projectId, requestId)
+        const project = await requireProject(tx, input, true)
+        if (project.currentVersionId !== baseVersionId)
+          throw new VersionsServiceError(
+            409,
+            "VERSION_CONFLICT",
+            "项目版本已更新，请刷新后重试。"
+          )
+        if (previous) {
+          const exec = previous.parts.execution
+          if (
+            previous.status !== "pending" ||
+            exec?.origin !== "restore" ||
+            exec.inputHash !== inputHash ||
+            !exec.candidateId ||
+            exec.proposal?.kind !== "app"
+          )
+            throw new VersionsServiceError(
+              409,
+              "REQUEST_CONFLICT",
+              "该请求已结束或已用于其他内容。"
+            )
+          return {
+            ref: {
+              requestId,
+              baseVersionId,
+              attempt: 0,
+              candidateId: exec.candidateId,
+            },
+            proposal: exec.proposal,
+            sourceVersionId,
+            assistantMessage: toPublicMessage(previous),
+          }
+        }
+        requireVisitorAvailable(busy)
+        const source = await tx.findVersionInProject(projectId, sourceVersionId)
+        if (!source)
+          throw new VersionsServiceError(
+            404,
+            "VERSION_NOT_FOUND",
+            "Version not found in project"
+          )
+        const summary = `恢复至历史版本 ${source.id.slice(0, 8)}`
+        const proposal: StagedProposal = {
+          kind: "app",
+          files: source.files,
+          summary,
+        }
+        const ref: CandidateRef = {
+          requestId,
+          baseVersionId,
+          attempt: 0,
+          candidateId: generateId(),
+        }
+        await tx.insertMessage({
+          projectId,
+          requestId,
+          role: "user",
+          status: "answered",
+          versionId: null,
+          parts: { publicParts: [{ type: "text", text: summary }] },
+        })
+        const assistant = await tx.insertMessage({
+          projectId,
+          requestId,
+          role: "assistant",
+          status: "pending",
+          versionId: null,
+          parts: {
+            publicParts: [
+              {
+                type: "text",
+                text: `${summary}，仅恢复源码，保留当前应用数据。`,
+              },
+              { type: "data-status", data: { status: "pending" } },
+            ],
+            execution: {
+              baseVersionId,
+              inputHash,
+              origin: "restore",
+              targetKind: "app",
+              attempt: ref.attempt,
+              candidateId: ref.candidateId,
+              proposal,
+              toolNames: [],
+            },
+          },
+        })
+        return {
+          ref,
+          proposal,
+          sourceVersionId,
+          assistantMessage: toPublicMessage(assistant),
+        }
+      })
+    },
+
     async confirmCandidate(
       input: ConfirmCandidateInput
     ): Promise<ConfirmationReceipt> {
@@ -2022,8 +2242,12 @@ export function createVersionsService(deps: VersionsServiceDeps) {
           input.budgetAvailable !== false &&
           modelCallCount < maxModelCalls &&
           deadline > start
-        const failedProposal = exec.proposal
-        const baseVersion = await loadBaseVersion(tx, project)
+        // A restore is immutable. Skip loading source and inspecting client
+        // diagnostics entirely, even if the caller reports a code error.
+        const failedProposal = exec.origin === "generate" ? exec.proposal : null
+        const baseVersion = failedProposal
+          ? await loadBaseVersion(tx, project)
+          : null
         const eligibility =
           failedProposal &&
           evaluateRepairEligibility(
@@ -2255,6 +2479,12 @@ export async function getProjectDetail(
   return getDefaultService().getProjectDetail(input)
 }
 
+export async function createRestoreProposal(
+  input: CreateRestoreProposalInput
+): Promise<RestoreProposalResponse> {
+  return getDefaultService().createRestoreProposal(input)
+}
+
 export async function confirmCandidate(
   input: ConfirmCandidateInput,
   repo = createDrizzleRepository(getDb())
@@ -2286,6 +2516,46 @@ export async function cancelRequest(
   input: CancelRequestInput
 ): Promise<CancelRequestResult> {
   return getDefaultService().cancelRequest(input)
+}
+
+export async function readJsonBody(
+  request: Request,
+  maxBytes: number
+): Promise<unknown> {
+  const tooLarge = new VersionsServiceError(
+    400,
+    "REQUEST_TOO_LARGE",
+    "请求体超过大小限制。"
+  )
+  if (Number(request.headers.get("content-length")) > maxBytes) throw tooLarge
+  const reader = request.body?.getReader()
+  if (!reader)
+    throw new VersionsServiceError(400, "INVALID_JSON", "请求体不能为空。")
+  const decoder = new TextDecoder("utf-8", { fatal: true })
+  let bytes = 0
+  let text = ""
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      bytes += value.byteLength
+      if (bytes > maxBytes) {
+        await reader.cancel()
+        throw tooLarge
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    return JSON.parse(text + decoder.decode())
+  } catch (error) {
+    if (error instanceof VersionsServiceError) throw error
+    throw new VersionsServiceError(
+      400,
+      "INVALID_JSON",
+      "Request body must be valid JSON"
+    )
+  } finally {
+    reader.releaseLock()
+  }
 }
 
 export function jsonResponse(
