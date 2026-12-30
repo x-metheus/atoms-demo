@@ -109,6 +109,7 @@ export interface PreviewBridge {
   getSession: () => PreviewSessionSnapshot
   mount: (payload: MountPayload) => void
   syncState: (timeoutMs?: number) => Promise<{ revision: number }>
+  freezeWrites: () => void
   promoteToActive: (timeoutMs?: number) => Promise<{ revision: number }>
   setInspectorEnabled: (enabled: boolean) => void
   clearSelection: () => void
@@ -334,6 +335,101 @@ export function canTransitionLifecycle(
   return VALID_LIFECYCLE_TRANSITIONS[from].includes(to)
 }
 
+const MAX_STATE_SET_BYTES = 256 * 1024
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function isRevision(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function isPortMessage(
+  msg: unknown,
+  previewId: string
+): msg is PreviewToHostMessage {
+  if (!isRecord(msg) || msg.previewId !== previewId) return false
+
+  switch (msg.type) {
+    case "port-ready":
+    case "inspector-clear":
+      return true
+    case "preview-ready":
+      return Number.isFinite(msg.mountedAt)
+    case "preview-error": {
+      const error = msg.error
+      return (
+        isRecord(error) &&
+        (error.kind === "render" ||
+          error.kind === "runtime" ||
+          error.kind === "script" ||
+          error.kind === "unhandledrejection") &&
+        typeof error.name === "string" &&
+        typeof error.message === "string" &&
+        (error.componentStack === undefined ||
+          typeof error.componentStack === "string") &&
+        [error.line, error.rawLine, error.column].every(
+          (value) => value === undefined || (isRevision(value) && value > 0)
+        )
+      )
+    }
+    case "state-write-blocked":
+      return (
+        typeof msg.key === "string" &&
+        (msg.mode === "active" ||
+          msg.mode === "candidate" ||
+          msg.mode === "disposed")
+      )
+    case "state-set":
+      return (
+        typeof msg.key === "string" &&
+        Object.hasOwn(msg, "value") &&
+        isRevision(msg.revision)
+      )
+    case "sync-ack":
+      return isRevision(msg.revision)
+    case "inspector-select": {
+      const hit = msg.hit
+      return (
+        isRecord(hit) &&
+        typeof hit.elementId === "string" &&
+        /^[\w:-]{1,128}$/.test(hit.elementId) &&
+        typeof hit.tag === "string" &&
+        /^[a-z][\w.:-]{0,127}$/.test(hit.tag) &&
+        typeof hit.text === "string" &&
+        hit.text.length <= 60 &&
+        isRevision(hit.matches) &&
+        hit.matches > 0 &&
+        isRecord(hit.rect) &&
+        Number.isFinite(hit.rect.top) &&
+        Number.isFinite(hit.rect.left) &&
+        typeof hit.rect.width === "number" &&
+        Number.isFinite(hit.rect.width) &&
+        hit.rect.width >= 0 &&
+        typeof hit.rect.height === "number" &&
+        Number.isFinite(hit.rect.height) &&
+        hit.rect.height >= 0
+      )
+    }
+    default:
+      return false
+  }
+}
+
+function fitsStateLimit(message: PreviewToHostMessage): boolean {
+  try {
+    const serialized = JSON.stringify(message)
+    return (
+      serialized.length <= MAX_STATE_SET_BYTES &&
+      new TextEncoder().encode(serialized).byteLength <= MAX_STATE_SET_BYTES
+    )
+  } catch {
+    // Structured cloning also accepts cyclic objects and BigInts, unlike JSON.
+    return false
+  }
+}
+
 interface PendingSync {
   id: number
   revision: number
@@ -359,6 +455,9 @@ export function createPreviewBridge(
   let port: MessagePort | null = null
   let portReady = false
   let lastRevision = storage.getRevision()
+  // A direct mount starts at zero. Only state-sync seeds the frame's counter.
+  let lastWriteRevision = 0
+  let writesFrozen = false
   let pendingMount: MountPayload | null = null
   let desiredInspectorEnabled = false
   let syncSeq = 0
@@ -430,17 +529,13 @@ export function createPreviewBridge(
     )
   }
 
-  function handlePortMessage(raw: unknown): void {
-    if (!raw || typeof raw !== "object" || lifecycle === "disposed") {
-      return
-    }
-    const msg = raw as PreviewToHostMessage
-    if (msg.previewId !== previewId) {
-      return
-    }
+  function handlePortMessage(msg: unknown): void {
+    if (lifecycle === "disposed" || !isPortMessage(msg, previewId)) return
+    if (msg.type !== "port-ready" && !portReady) return
 
     switch (msg.type) {
       case "port-ready": {
+        if (portReady) return
         portReady = true
         emit("port-ready", "MessageChannel port acknowledged by iframe runtime")
         options.onPortReady?.()
@@ -462,6 +557,7 @@ export function createPreviewBridge(
       }
 
       case "preview-ready": {
+        if (lifecycle === "preparing") return
         emit(
           "preview-ready",
           `Preview rendered non-empty content at ${msg.mountedAt}`,
@@ -494,34 +590,25 @@ export function createPreviewBridge(
       }
 
       case "state-set": {
-        if (lifecycle !== "active") {
-          const reason = `Host rejected state-set for "${msg.key}" while lifecycle=${lifecycle}`
-          emit("write-rejected", reason, {
-            key: msg.key,
-            lifecycle,
-            revision: msg.revision,
-          })
-          options.onWriteRejected?.({
-            key: msg.key,
-            reason,
-            lifecycle,
-          })
+        let reason: string | undefined
+        if (lifecycle !== "active" || writesFrozen) {
+          reason = writesFrozen
+            ? "Frame writes frozen"
+            : `Inactive frame (${lifecycle})`
+        } else if (!msg.key || msg.key.startsWith("__")) {
+          reason = "Invalid state key"
+        } else if (msg.revision <= lastWriteRevision) {
+          reason = "Stale state revision"
+        } else if (!fitsStateLimit(msg)) {
+          reason = "State payload is not JSON or exceeds 256 KiB"
+        }
+        if (reason) {
+          const info = { key: msg.key, reason, lifecycle }
+          emit("write-rejected", reason, info)
+          options.onWriteRejected?.(info)
           return
         }
-        if (
-          typeof msg.key !== "string" ||
-          msg.key.length === 0 ||
-          msg.key.startsWith("__")
-        ) {
-          const reason = `Host rejected invalid state key "${String(msg.key)}"`
-          emit("write-rejected", reason, { key: msg.key, lifecycle })
-          options.onWriteRejected?.({
-            key: String(msg.key),
-            reason,
-            lifecycle,
-          })
-          return
-        }
+        lastWriteRevision = msg.revision
         const result = storage.set(msg.key, msg.value)
         lastRevision = result.revision
         const info = {
@@ -542,15 +629,15 @@ export function createPreviewBridge(
       }
 
       case "sync-ack": {
-        lastRevision = Math.max(lastRevision, msg.revision)
-        emit("sync-ack", `Received sync-ack (rev ${msg.revision})`, msg)
-        for (const [syncId, pending] of Array.from(pendingSyncs.entries())) {
-          if (msg.revision >= pending.revision) {
-            clearTimeout(pending.timer)
-            pendingSyncs.delete(syncId)
-            pending.resolve({ revision: msg.revision })
-          }
+        for (const [syncId, pending] of pendingSyncs) {
+          if (msg.revision < pending.revision) continue
+          clearTimeout(pending.timer)
+          pendingSyncs.delete(syncId)
+          lastRevision = Math.max(lastRevision, pending.revision)
+          lastWriteRevision = Math.max(lastWriteRevision, pending.revision)
+          pending.resolve({ revision: msg.revision })
         }
+        emit("sync-ack", `Received sync-ack (rev ${msg.revision})`, msg)
         break
       }
 
@@ -644,7 +731,7 @@ export function createPreviewBridge(
           if (change.source !== "cross-tab") {
             return
           }
-          if (lifecycle === "active" && port && portReady) {
+          if (lifecycle === "active" && !writesFrozen && port && portReady) {
             void syncState().catch(() => {
               // Best-effort cross-tab sync; timeout does not crash host.
             })
@@ -721,6 +808,12 @@ export function createPreviewBridge(
     })
   }
 
+  function freezeWrites(): void {
+    if (writesFrozen || lifecycle === "disposed") return
+    writesFrozen = true
+    if (port) postMessage({ type: "set-mode", previewId, mode: "candidate" })
+  }
+
   async function promoteToActive(
     timeoutMs = 4000
   ): Promise<{ revision: number }> {
@@ -730,21 +823,27 @@ export function createPreviewBridge(
       )
     }
 
-    const ack = await syncState(timeoutMs)
-
-    if (getLifecycle() !== "candidate" || !port) {
-      throw new Error(
-        `Preview "${previewId}" changed state during promotion handshake`
-      )
-    }
-
-    transitionLifecycle("active")
-    postMessage({
-      type: "set-mode",
-      previewId,
-      mode: "active",
-    })
-    return ack
+    const deadline = performance.now() + timeoutMs
+    // A manual storage reload can race the handshake. Only activate a frame
+    // that acknowledged a snapshot still current at the time of handoff.
+    do {
+      const sentRevision = storage.getRevision()
+      const ack = await syncState(deadline - performance.now())
+      if (getLifecycle() !== "candidate" || !port || writesFrozen) {
+        throw new Error(
+          `Preview "${previewId}" changed state during promotion handshake`
+        )
+      }
+      if (
+        ack.revision >= sentRevision &&
+        storage.getRevision() === sentRevision
+      ) {
+        postMessage({ type: "set-mode", previewId, mode: "active" })
+        transitionLifecycle("active")
+        return ack
+      }
+    } while (performance.now() < deadline)
+    throw new Error(`Timed out waiting for latest sync-ack for "${previewId}"`)
   }
 
   function setInspectorEnabled(enabled: boolean): void {
@@ -818,6 +917,7 @@ export function createPreviewBridge(
     getSession,
     mount,
     syncState,
+    freezeWrites,
     promoteToActive,
     setInspectorEnabled,
     clearSelection,
