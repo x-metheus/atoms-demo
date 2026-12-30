@@ -4,6 +4,8 @@ dist
 dist-ssr
 *.local
 .env*
+!.env.example
+.vercel/
 .nitro
 .tanstack
 .wrangler
@@ -14,3 +16,15 @@ todos.json
 
 # typescript
 *.tsbuildinfo
+
+# local editor and agent configs
+.agents/
+.claude/
+.codex/
+.cursor/
+.pi/
+.vscode/
+.mcp.json
+.omp/
+opencode.json
+skills-lock.json
