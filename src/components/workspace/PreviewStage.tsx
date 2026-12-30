@@ -1,12 +1,6 @@
 import { cn } from "cn"
 import { AlertCircleIcon, AppWindowIcon, RefreshCwIcon } from "lucide-react"
-import {
-  createRef,
-  type RefObject,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react"
+import { createRef, type RefObject, useEffect, useRef, useState } from "react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -90,6 +84,28 @@ function sameCandidate(a?: CandidateRef, b?: CandidateRef) {
   )
 }
 
+function mountErrorMessage(error: PreviewErrorPayload, source: string) {
+  if (error.name === "ReferenceError") {
+    const identifier =
+      /^([A-Za-z_$][\w$]*)\s+is not defined\b/.exec(error.message)?.[1] ??
+      /^Can't find variable:\s*([A-Za-z_$][\w$]*)\b/.exec(error.message)?.[1]
+    const message = "ReferenceError · 未定义的标识符"
+    // JavaScript identifiers can contain $, Unicode letters and joiners. A
+    // word-boundary check alone could verify a substring of a longer name.
+    return identifier &&
+      source
+        .match(/[$\p{ID_Continue}\p{Join_Control}]+/gu)
+        ?.includes(identifier)
+      ? `${message} ${identifier}`
+      : message
+  }
+  return ["TypeError", "RangeError", "SyntaxError", "URIError"].includes(
+    error.name
+  )
+    ? `${error.name} · 组件首次渲染失败`
+    : "组件首次渲染失败"
+}
+
 function mountDiagnostic(
   error: PreviewErrorPayload,
   compiled: CompileSuccessPayload,
@@ -107,10 +123,7 @@ function mountDiagnostic(
     code: "RENDER_ERROR",
     file: "App.jsx",
     ...position,
-    message:
-      error.name === "ReferenceError"
-        ? "ReferenceError · 未定义的标识符"
-        : "组件首次渲染失败",
+    message: mountErrorMessage(error, files["App.jsx"]),
   }
 }
 
@@ -584,7 +597,7 @@ export function PreviewStage(props: PreviewStageProps) {
   const { projectId, visitorScope } = props
   const session = useRef<ReturnType<typeof createPreviewSession> | null>(null)
   const [view, setView] = useState<StageView | null>(null)
-  useLayoutEffect(() => {
+  useEffect(() => {
     const current = createPreviewSession(projectId, visitorScope, setView)
     session.current = current
     return () => {
@@ -592,7 +605,7 @@ export function PreviewStage(props: PreviewStageProps) {
       session.current = null
     }
   }, [projectId, visitorScope])
-  useLayoutEffect(() => {
+  useEffect(() => {
     session.current?.update(props)
   }, [props])
 

@@ -414,33 +414,50 @@ test("script errors after worker recovery report infrastructure failure only", a
   assert.equal(stage.workers.length, 2)
 })
 
-test("first render errors report original JSX positions without a second wrapper offset", async (t) => {
-  const source = files["App.jsx"].replace("{n}</button>", "{broken}</button>")
-  const stage = setup(t, { candidateFiles: { ...files, "App.jsx": source } })
-  await setImmediate()
-  const next = await connect(t, stage.view.candidate, false)
-  const lines = next.mount.js.split("\n")
-  const line = lines.findIndex((text) => text.includes("broken")) + 1
-  const column = lines[line - 1].indexOf("broken") + 1
-  next.send("preview-error", {
-    error: {
-      kind: "render",
-      name: "ReferenceError",
-      message: "private content",
-      line,
-      column,
-    },
+for (const [name, message, expected] of [
+  [
+    "ReferenceError",
+    "broken is not defined",
+    "ReferenceError · 未定义的标识符 broken",
+  ],
+  [
+    "ReferenceError",
+    "Can't find variable: broken",
+    "ReferenceError · 未定义的标识符 broken",
+  ],
+  ["ReferenceError", "private content", "ReferenceError · 未定义的标识符"],
+  ["ReferenceError", "broke is not defined", "ReferenceError · 未定义的标识符"],
+  ["TypeError", "private content", "TypeError · 组件首次渲染失败"],
+  ["CustomError", "private content", "组件首次渲染失败"],
+]) {
+  test(`first render maps original JSX coordinates and sanitizes ${name} (${message})`, async (t) => {
+    const source = files["App.jsx"].replace("{n}</button>", "{broken}</button>")
+    const stage = setup(t, { candidateFiles: { ...files, "App.jsx": source } })
+    await setImmediate()
+    const next = await connect(t, stage.view.candidate, false)
+    const lines = next.mount.js.split("\n")
+    const line = lines.findIndex((text) => text.includes("broken")) + 1
+    const column = lines[line - 1].indexOf("broken") + 1
+    next.send("preview-error", {
+      error: {
+        kind: "render",
+        name,
+        message,
+        line,
+        column,
+      },
+    })
+    await next.receive("dispose")
+    const [type, candidateRef, diagnostic] = stage.events.at(-1)
+    assert.equal(type, "code")
+    assert.deepEqual(candidateRef, ref)
+    assert.deepEqual(diagnostic, {
+      code: "RENDER_ERROR",
+      phase: "mount",
+      file: "App.jsx",
+      line: 2,
+      column: source.split("\n")[1].indexOf("broken") + 1,
+      message: expected,
+    })
   })
-  await next.receive("dispose")
-  const [type, candidateRef, diagnostic] = stage.events.at(-1)
-  assert.equal(type, "code")
-  assert.deepEqual(candidateRef, ref)
-  assert.deepEqual(diagnostic, {
-    code: "RENDER_ERROR",
-    phase: "mount",
-    file: "App.jsx",
-    line: 2,
-    column: source.split("\n")[1].indexOf("broken") + 1,
-    message: "ReferenceError · 未定义的标识符",
-  })
-})
+}
