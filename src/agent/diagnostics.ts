@@ -42,26 +42,37 @@ export function sanitizeDiagnostic(diagnostic: Diagnostic): Diagnostic {
 }
 
 function renderErrorMessage(message: string, candidateJsx: string) {
-  const unknown =
-    /^(?:ReferenceError[:： ]+)?([$_\p{ID_Start}][$_\p{ID_Continue}]{0,79}) is not defined\b/u.exec(
+  const reference =
+    /^ReferenceError\s*·\s*未定义的标识符(?:\s+([$_\p{ID_Start}][$_\p{ID_Continue}]{0,79}))?$/u.exec(
       message
-    )?.[1]
-  if (unknown) {
+    ) ??
+    /^(?:ReferenceError[:： ]+)?([$_\p{ID_Start}][$_\p{ID_Continue}]{0,79})\s+is not defined\b/u.exec(
+      message
+    ) ??
+    /^(?:ReferenceError[:： ]+)?Can't find variable:\s*([$_\p{ID_Start}][$_\p{ID_Continue}]{0,79})\b/u.exec(
+      message
+    )
+  if (reference) {
+    const label = "ReferenceError · 未定义的标识符"
+    const identifier = reference[1]
+    if (!identifier) return label
     let found = false
     const { program } = parseSync("App.jsx", candidateJsx)
     new Visitor({
       Identifier(node) {
-        if (node.name === unknown) found = true
+        if (node.name === identifier) found = true
       },
       JSXIdentifier(node) {
-        if (node.name === unknown) found = true
+        if (node.name === identifier) found = true
       },
     }).visit(program)
-    return `ReferenceError · 未定义的标识符${found ? ` ${unknown}` : ""}`
+    return found ? `${label} ${identifier}` : label
   }
-  if (message.startsWith("TypeError"))
-    return "TypeError · 首次渲染时发生类型错误"
-  return "首次渲染失败"
+  const name = /^(TypeError|RangeError|SyntaxError|URIError)\b/u.exec(
+    message
+  )?.[1]
+  if (name === "TypeError") return "TypeError · 首次渲染时发生类型错误"
+  return name ? `${name} · 首次渲染时发生错误` : "首次渲染失败"
 }
 
 export function validateAndSanitizeDiagnostic(

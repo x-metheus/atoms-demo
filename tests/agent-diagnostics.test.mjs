@@ -76,6 +76,45 @@ it("only a verified identifier and a synthesized description survive browser log
   assert.doesNotMatch(wrong.diagnostic.message, /doneCount/)
 })
 
+it("preserves preview, V8 and WebKit ReferenceErrors and rechecks symbols against the candidate AST", () => {
+  const label = "ReferenceError · 未定义的标识符"
+  const normalize = (message, jsx = app.files["App.jsx"]) =>
+    validateAndSanitizeDiagnostic({ ...render, message }, jsx).diagnostic
+      .message
+  assert.equal(normalize(label), label)
+  for (const message of [
+    `${label} doneCount`,
+    "doneCount   is not defined",
+    "Can't find variable: doneCount",
+    "ReferenceError: Can't find variable: doneCount",
+  ]) {
+    assert.equal(normalize(message), `${label} doneCount`)
+    assert.equal(
+      normalize(message, "function App(){return <p>doneCount</p>}"),
+      label
+    )
+  }
+})
+
+it("preserves standard preview error names while discarding arbitrary details", () => {
+  for (const name of ["TypeError", "RangeError", "SyntaxError", "URIError"]) {
+    const expected =
+      name === "TypeError"
+        ? "TypeError · 首次渲染时发生类型错误"
+        : `${name} · 首次渲染时发生错误`
+    for (const message of [
+      `${name} · 组件首次渲染失败`,
+      `${name}: secret traceback`,
+    ]) {
+      const { diagnostic } = validateAndSanitizeDiagnostic(
+        { ...render, message },
+        app.files["App.jsx"]
+      )
+      assert.equal(diagnostic.message, expected)
+    }
+  }
+})
+
 it("recognizes only code errors and refuses invalid locations and additional input", () => {
   for (const override of [
     { phase: "compile" },
