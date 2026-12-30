@@ -7,7 +7,9 @@ import type {
   CandidateRef,
   ChatRequest,
   ChatStreamMeta,
+  ComponentMapping,
   Diagnostic,
+  ExecutionOrigin,
   MessageStatus,
   PendingSaveCandidate,
   PreviewPromotionHandle,
@@ -16,6 +18,8 @@ import type {
   PublicMessage,
   RepairRequest,
   RequestExecutionStatus,
+  RestoreProposalResponse,
+  RestoreRequest,
   SelectedTargetDisplay,
   VersionSummary,
   WorkspaceStageStatus,
@@ -82,6 +86,47 @@ const filesSchema = z.object({
   "App.jsx": z.string(),
   "styles.css": z.string(),
 })
+const restoreSchema = z.object({
+  ref: z.object({
+    requestId: z.uuid(),
+    baseVersionId: z.uuid().nullable(),
+    attempt: z.literal(0),
+    candidateId: z.string().min(1),
+  }),
+  proposal: z.object({
+    kind: z.literal("app"),
+    title: z.string().optional(),
+    files: filesSchema,
+    summary: z.string(),
+  }),
+  sourceVersionId: z.uuid(),
+  assistantMessage: z.object({
+    id: z.string().min(1),
+    projectId: z.uuid(),
+    requestId: z.uuid(),
+    role: z.literal("assistant"),
+    status: z.literal("pending"),
+    versionId: z.null(),
+    createdAt: z.string(),
+    parts: z.array(
+      z.discriminatedUnion("type", [
+        z.object({ type: z.literal("text"), text: z.string() }),
+        z.object({
+          type: z.literal("data-status"),
+          data: z.object({
+            status: z.literal("pending"),
+            versionId: z.null().optional(),
+            message: z.string().optional(),
+            reason: z.string().optional(),
+          }),
+        }),
+      ])
+    ),
+  }),
+}) satisfies z.ZodType<RestoreProposalResponse>
+const recoveryOriginSchema = z.object({
+  origin: z.enum(["generate", "restore"]).optional(),
+})
 const confirmationSchema = z.discriminatedUnion("status", [
   z.object({
     status: z.literal("saved"),
@@ -113,7 +158,38 @@ type WorkspaceState = {
   canRetryGenerate: boolean
 }
 
+export function buildComponentTarget(
+  {
+    activeVersionId,
+    activeFiles,
+  }: Pick<WorkspaceState, "activeVersionId" | "activeFiles">,
+  component: ComponentMapping
+): SelectedTargetDisplay | null {
+  if (
+    !activeFiles ||
+    component.sourceKey !== activeVersionId ||
+    component.kind === "root"
+  )
+    return null
+  const { id, name, start, end } = component
+  return {
+    selection: {
+      kind: "component",
+      sourceKey: activeVersionId,
+      componentId: id,
+      componentName: name,
+      start,
+      end,
+      originalSource: activeFiles["App.jsx"].slice(start, end),
+      scope: "all-matching",
+    },
+    label: `App.jsx › ${name}`,
+    repeatedContext: true,
+  }
+}
+
 type Turn = {
+  origin: ExecutionOrigin
   stream: ChatStreamState
   controller: AbortController
   poll?: ReturnType<typeof setTimeout>
@@ -182,10 +258,12 @@ export function createWorkspaceController(
   function begin(
     requestId: string,
     messages: PublicMessage[],
-    status: MessageStatus = "generating"
+    status: MessageStatus = "generating",
+    origin: ExecutionOrigin = "generate"
   ) {
     const repairing = status === "repairing"
     const turn: Turn = {
+      origin,
       controller: new AbortController(),
       stream: createChatStreamState(messages, {
         projectId,
@@ -241,6 +319,7 @@ export function createWorkspaceController(
       pendingSave: null,
       errorBanner: message ?? null,
       canRetryGenerate:
+        turn.origin === "generate" &&
         status === "failed" &&
         messages.at(-1)?.requestId === requestId &&
         messages.at(-1)?.status === "failed",
@@ -453,6 +532,8 @@ export function createWorkspaceController(
       if (active !== turn) return
       if (data.requestStatus?.requestId !== turn.stream.requestId)
         throw new Error(disconnectedMessage)
+      const { origin } = recoveryOriginSchema.parse(data.requestStatus)
+      if (origin === "restore") turn.origin = origin
       await applyRecovery(turn, data.requestStatus, data)
     } catch {
       finish(turn, "failed", disconnectedMessage)
@@ -571,6 +652,38 @@ export function createWorkspaceController(
     })
   }
 
+  async function restoreVersion(sourceVersionId: string) {
+    if (active || sourceVersionId === state.activeVersionId) return
+    const request: RestoreRequest = {
+      requestId: crypto.randomUUID(),
+      baseVersionId: state.activeVersionId,
+      sourceVersionId,
+    }
+    const turn = begin(request.requestId, state.messages, "pending", "restore")
+    try {
+      const response = await post(turn, `${projectUrl}/restore`, request)
+      if (response.status === 409) return discardAndRefresh(turn)
+      if (!response.ok) {
+        finish(turn, "failed", "无法恢复历史版本，已保留当前版本。")
+        return
+      }
+      const result = restoreSchema.parse(await response.json())
+      if (turn.controller.signal.aborted) return
+      const { ref, proposal, assistantMessage } = result
+      if (
+        result.sourceVersionId !== sourceVersionId ||
+        ref.requestId !== request.requestId ||
+        assistantMessage.requestId !== request.requestId ||
+        assistantMessage.projectId !== projectId
+      )
+        return discardAndRefresh(turn)
+      turn.stream.messages = [...turn.stream.messages, assistantMessage]
+      return checkCandidate(turn, { ref, proposal })
+    } catch {
+      finish(turn, "failed", "无法读取历史快照，已保留当前版本。请稍后重试。")
+    }
+  }
+
   function checking(ref: CandidateRef) {
     const current = state.activeCandidate?.ref
     return state.stageStatus === "checking" &&
@@ -672,6 +785,7 @@ export function createWorkspaceController(
   async function cancel() {
     if (!active || active.closing || state.stageStatus === "error") return
     const turn: Turn = {
+      origin: active.origin,
       stream: active.stream,
       controller: new AbortController(),
       closing: true,
@@ -727,6 +841,7 @@ export function createWorkspaceController(
         return send(prompt.prompt, false, prompt.requestId)
     },
     send,
+    restoreVersion,
     cancel,
     selectTarget(selectedTarget: SelectedTargetDisplay | null) {
       update({ selectedTarget })
@@ -751,10 +866,12 @@ export function createWorkspaceController(
         return save(turn, { ...state.activeCandidate, files })
     },
     candidateCodeError(ref: CandidateRef, diagnostic: Diagnostic) {
-      if (ref.attempt === 1)
-        return failCandidate(ref, "修复后仍无法预览，已保留上个版本。")
       const turn = checking(ref)
       if (!turn) return
+      if (turn.origin === "restore")
+        return failCandidate(ref, "历史快照预览失败，已保留当前版本。")
+      if (ref.attempt === 1)
+        return failCandidate(ref, "修复后仍无法预览，已保留上个版本。")
       turn.repairRequested = true
       update({ activeCandidate: null, stageStatus: "repairing" })
       return chat(turn, { projectId, ...ref, attempt: 0, diagnostic })

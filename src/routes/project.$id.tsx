@@ -42,6 +42,7 @@ import type * as CodePaneModule from "@/components/workspace/CodePane"
 import { PreviewStage } from "@/components/workspace/PreviewStage"
 import { WorkspaceToolbar } from "@/components/workspace/WorkspaceToolbar"
 import {
+  buildComponentTarget,
   consumePendingPrompt,
   createWorkspaceController,
   getVersionLabel,
@@ -49,7 +50,11 @@ import {
 import { isValidUuid, resolveVisitor } from "@/db/auth.server"
 import { getProjectDetail } from "@/db/versions.server"
 import { isComponentsFeatureEnabled, isModelConfigured } from "@/lib/env.server"
-import type { PreviewPromotionHandle, WorkspaceMode } from "@/types"
+import type {
+  ComponentMapping,
+  PreviewPromotionHandle,
+  WorkspaceMode,
+} from "@/types"
 
 // Shiki is only needed when the user opens Code. Keep it out of SSR and preview startup.
 const CodePane = lazyRouteComponent(
@@ -154,6 +159,11 @@ function Workspace({
   const [mode, setMode] = useState<WorkspaceMode>("preview")
   const [pane, setPane] = useState(detail.version ? "preview" : "chat")
   const [readOnly, setReadOnly] = useState(false)
+  // Promotion publishes the new index before the controller changes versions.
+  const [index, setIndex] = useState<{
+    versionId: string | null
+    componentIndex: ComponentMapping[]
+  } | null>(null)
   const pendingPrompt = useLocation({
     select: (location) => location.state.pendingPrompt,
   })
@@ -240,6 +250,10 @@ function Workspace({
           <WorkspaceToolbar
             projectTitle={project.title}
             versionLabel={getVersionLabel(view.versions, view.activeVersionId)}
+            versions={view.versions}
+            activeVersionId={view.activeVersionId}
+            onRestoreVersion={(id) => void workspace.restoreVersion(id)}
+            isBusy={view.activeRequestId !== null}
             mode={mode}
             onModeChange={setMode}
             stageStatus={view.stageStatus}
@@ -264,6 +278,9 @@ function Workspace({
                 candidate={view.activeCandidate}
                 selectedTarget={view.selectedTarget}
                 includeComponents={componentsEnabled}
+                onIndexUpdated={({ versionId, componentIndex }) =>
+                  setIndex({ versionId, componentIndex })
+                }
                 promotionRef={promotionRef}
                 onSelectTarget={(target) => {
                   workspace.selectTarget(target)
@@ -279,9 +296,21 @@ function Workspace({
               <div className="absolute inset-0">
                 <Suspense fallback={<Skeleton className="size-full" />}>
                   <CodePane
+                    key={view.activeVersionId}
                     files={view.activeFiles}
                     selectedTarget={view.selectedTarget}
                     componentsEnabled={componentsEnabled}
+                    componentIndex={
+                      index?.versionId === view.activeVersionId
+                        ? index.componentIndex
+                        : undefined
+                    }
+                    onSelectComponent={(component) => {
+                      const target = buildComponentTarget(view, component)
+                      if (!target) return
+                      workspace.selectTarget(target)
+                      setPane("chat")
+                    }}
                   />
                 </Suspense>
               </div>

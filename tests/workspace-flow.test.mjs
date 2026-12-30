@@ -2,16 +2,20 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { setImmediate } from "node:timers/promises"
+import { parseSync } from "oxc-parser"
 import {
+  buildComponentTarget,
   consumePendingPrompt,
   createWorkspaceController,
   findUnfinishedAssistant,
   getVersionLabel,
 } from "../src/components/workspace/workspace-state.ts"
+import { instrumentProgram } from "../src/preview/instrument.ts"
 
 const projectId = randomUUID()
 const requestId = randomUUID()
 const baseVersionId = randomUUID()
+const sourceVersionId = randomUUID()
 const versionId = randomUUID()
 const handoff = { prompt: "创建看板", requestId, createdAt: Date.now() }
 const ref = { requestId, baseVersionId, attempt: 0, candidateId: "first" }
@@ -34,6 +38,7 @@ const diagnostic = {
 }
 const url = `/api/projects/${projectId}`
 const versionsUrl = `${url}/versions`
+const restoreUrl = `${url}/restore`
 const requestUrl = `${url}?requestId=${requestId}`
 const versionUrl = `${url}?versionId=${versionId}`
 
@@ -86,6 +91,17 @@ function proposed(candidate = ref) {
   return { type: "data-proposal", data: { ref: candidate, proposal } }
 }
 
+function restoreResponse({ requestId }) {
+  const assistantMessage = assistant("pending", requestId)
+  assistantMessage.parts.unshift({ type: "text", text: "恢复历史源码" })
+  return Response.json({
+    ref: { ...ref, requestId },
+    proposal,
+    sourceVersionId,
+    assistantMessage,
+  })
+}
+
 function setup(responses, initial = detail(), modelConfigured = true) {
   const requests = []
   const promoted = []
@@ -105,11 +121,12 @@ function setup(responses, initial = detail(), modelConfigured = true) {
   const workspace = createWorkspaceController(
     { visitorScope: "scope", detail: initial, modelConfigured },
     { current: preview },
-    async (path, { body, signal }) => {
-      requests.push({ path, body: body && JSON.parse(body), signal })
+    async (path, { body, signal, method }) => {
+      const request = { path, body: body && JSON.parse(body), signal, method }
+      requests.push(request)
       const response = responses.shift()
       if (response instanceof Error) throw response
-      return response
+      return typeof response === "function" ? response(request.body) : response
     }
   )
   return {
@@ -257,6 +274,196 @@ test("only a matching ready callback confirms once and promotion completes befor
   assert.equal(snapshot().activeCandidate, null)
   assert.equal(snapshot().messages.at(-1).versionId, versionId)
   assert.equal(snapshot().versions[0].summary, proposal.summary)
+})
+
+test("a confirmed component replaces an element, preserves UTF-16 ranges and expires on promotion", async () => {
+  const initial = detail()
+  const declaration = "function BoardPage() {\r\n  return <p>看板📝</p>\r\n}"
+  const source = `// 任务📌\r\n${declaration}\r\nfunction App() { return <BoardPage /> }`
+  initial.version.files = {
+    "App.jsx": source,
+    "styles.css": "p { color: navy }",
+  }
+  const { componentIndex } = instrumentProgram(
+    parseSync("App.jsx", source).program,
+    source,
+    baseVersionId,
+    { includeComponents: true }
+  )
+  const [page, root] = componentIndex
+  const start = source.indexOf(declaration)
+  const range = {
+    start,
+    end: start + declaration.length,
+    originalSource: declaration,
+  }
+  const replacementSource = declaration.replace("看板", "搜索")
+  const candidate = {
+    kind: "component",
+    componentId: page.id,
+    componentName: page.name,
+    target: { baseVersionId, ...range },
+    replacementSource,
+    summary: "仅修改 BoardPage",
+  }
+  const updated = {
+    ...initial.version.files,
+    "App.jsx": source.replace(declaration, replacementSource),
+  }
+  const { workspace, snapshot, requests } = setup(
+    [
+      stream({ type: "data-proposal", data: { ref, proposal: candidate } }),
+      Response.json({ ...saved, files: updated }),
+    ],
+    initial
+  )
+  const element = { selection: { kind: "element", sourceKey: baseVersionId } }
+  workspace.selectTarget(element)
+  assert.equal(buildComponentTarget(snapshot(), root), null)
+  const target = buildComponentTarget(snapshot(), page)
+  assert.equal(snapshot().selectedTarget, element)
+  assert.deepEqual(target, {
+    label: "App.jsx › BoardPage",
+    repeatedContext: true,
+    selection: {
+      ...range,
+      kind: "component",
+      sourceKey: baseVersionId,
+      componentId: page.id,
+      componentName: "BoardPage",
+      scope: "all-matching",
+    },
+  })
+  workspace.selectTarget(target)
+  await workspace.send("修改标题", false, requestId)
+  assert.deepEqual(requests[0].body.selection, target.selection)
+  assert.deepEqual(snapshot().activeCandidate.files, updated)
+  await workspace.candidateReady(ref, updated)
+  assert.equal(snapshot().selectedTarget, null)
+  assert.equal(buildComponentTarget(snapshot(), page), null)
+  workspace.selectTarget(target)
+  await workspace.send("复用旧引用", false)
+  assert.match(snapshot().errorBanner, /选区已过期/)
+  assert.equal(requests.length, 2)
+})
+
+test("restore checks a historical snapshot without a model and promotes it as a new version only after confirmation", async () => {
+  const initial = detail()
+  initial.versions.push({ id: sourceVersionId })
+  const { workspace, snapshot, paths, requests, promoted } = setup(
+    [restoreResponse, Response.json(saved)],
+    initial,
+    false
+  )
+  await workspace.restoreVersion(baseVersionId)
+  assert.deepEqual(paths(), [])
+  const restoring = workspace.restoreVersion(sourceVersionId)
+  await workspace.restoreVersion(sourceVersionId)
+  await restoring
+  const { requestId } = requests[0].body
+  const candidate = { ...ref, requestId }
+  assert.deepEqual(paths(), [restoreUrl])
+  assert.equal(requests[0].method, "POST")
+  assert.deepEqual(requests[0].body, {
+    requestId,
+    baseVersionId,
+    sourceVersionId,
+  })
+  assert.equal(snapshot().activeRequestId, requestId)
+  assert.equal(snapshot().stageStatus, "checking")
+  assert.equal(snapshot().messages.length, 1)
+  assert.equal(snapshot().messages[0].id, `assistant-${requestId}`)
+  assert.equal(snapshot().messages[0].status, "pending")
+  assert.deepEqual(snapshot().activeCandidate, {
+    ref: candidate,
+    proposal,
+    files,
+  })
+  assert.equal(snapshot().activeVersionId, baseVersionId)
+  assert.deepEqual(promoted, [])
+  await workspace.candidateReady(candidate, files)
+  assert.deepEqual(paths(), [restoreUrl, versionsUrl])
+  assert.equal(requests[1].method, "POST")
+  assert.deepEqual(requests[1].body, { ...candidate, outcome: "ready" })
+  assert.deepEqual(promoted, [[candidate, versionId, files]])
+  assert.equal(snapshot().stageStatus, "saved")
+  assert.equal(snapshot().activeVersionId, versionId)
+  assert.deepEqual(snapshot().activeFiles, files)
+  assert.deepEqual(
+    snapshot().versions.map(({ id }) => id),
+    [versionId, baseVersionId, sourceVersionId]
+  )
+  assert.equal(snapshot().versions[0].parentId, baseVersionId)
+  assert.equal(snapshot().messages[0].versionId, versionId)
+  assert.equal(snapshot().messages[0].parts[0].text, "恢复历史源码")
+})
+
+test("a late restore response after cancellation cannot replace a newer turn", async () => {
+  const pending = Promise.withResolvers()
+  const { workspace, snapshot, requests, paths } = setup([
+    pending.promise,
+    Response.json({ status: "cancelled", versionId: null }),
+    stream(proposed()),
+  ])
+  const restoring = workspace.restoreVersion(sourceVersionId)
+  await workspace.cancel()
+  await workspace.send("更新看板", false, requestId)
+  assert.equal(requests[0].signal.aborted, true)
+  pending.resolve(restoreResponse(requests[0].body))
+  await restoring
+  assert.deepEqual(paths(), [restoreUrl, "/api/chat/cancel", "/api/chat"])
+  assert.equal(snapshot().activeRequestId, requestId)
+  assert.deepEqual(snapshot().activeCandidate.ref, ref)
+  assert.equal(snapshot().messages.length, 2)
+})
+
+test("restore code errors report final failure without model repair, including after refresh", async () => {
+  for (const refresh of [false, true]) {
+    const pending = detail("pending")
+    pending.requestStatus.origin = "restore"
+    const { workspace, snapshot, paths, requests, promoted } = setup(
+      [
+        refresh ? Response.json(pending) : restoreResponse,
+        Response.json({ status: "failed" }),
+      ],
+      refresh ? pending : detail()
+    )
+    if (refresh) await workspace.start()
+    else await workspace.restoreVersion(sourceVersionId)
+    const candidate = snapshot().activeCandidate.ref
+    await workspace.candidateCodeError(candidate, diagnostic)
+    await workspace.candidateReady(candidate, files)
+    assert.deepEqual(paths(), [refresh ? requestUrl : restoreUrl, versionsUrl])
+    assert.equal(requests[1].method, "POST")
+    assert.deepEqual(requests[1].body, { ...candidate, outcome: "failed" })
+    assert.equal(snapshot().activeVersionId, baseVersionId)
+    assert.deepEqual(snapshot().activeFiles, baseFiles)
+    assert.equal(snapshot().activeCandidate, null)
+    assert.equal(snapshot().messages.at(-1).status, "failed")
+    assert.equal(snapshot().canRetryGenerate, false)
+    assert.equal(snapshot().errorBanner, "历史快照预览失败，已保留当前版本。")
+    assert.deepEqual(promoted, [])
+  }
+})
+
+test("a restore conflict refreshes the project and clears old targets without staging a candidate", async () => {
+  const { workspace, snapshot, paths, promoted } = setup([
+    new Response(null, { status: 409 }),
+    Response.json(detail("saved")),
+  ])
+  workspace.selectTarget({
+    selection: { kind: "component", sourceKey: baseVersionId },
+  })
+  await workspace.restoreVersion(sourceVersionId)
+  assert.deepEqual(paths(), [restoreUrl, url])
+  assert.equal(snapshot().activeVersionId, versionId)
+  assert.deepEqual(snapshot().activeFiles, files)
+  assert.deepEqual(snapshot().messages, detail("saved").messages)
+  assert.equal(snapshot().selectedTarget, null)
+  assert.equal(snapshot().activeCandidate, null)
+  assert.equal(snapshot().activeRequestId, null)
+  assert.match(snapshot().errorBanner, /刷新/)
+  assert.deepEqual(promoted, [])
 })
 
 test("a lost receipt queries the original request and loads a committed version without a second confirmation", async () => {
