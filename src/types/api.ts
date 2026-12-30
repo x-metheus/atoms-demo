@@ -141,3 +141,22 @@ export type ChatJsonFallbackResponse =
       stopReason: string
       message: string
     }
+
+export type RestoreProposalResponse = {
+  ref: CandidateRef
+  proposal: StagedProposal
+  sourceVersionId: string
+  assistantMessage: PublicMessage
+}
+
+export type VersionDiffSummary = {
+  currentVersionId: string
+  parentVersionId: string | null
+  hasParent: boolean
+  jsxChanged: boolean
+  cssChanged: boolean
+  addedComponents: string[]
+  removedComponents: string[]
+  modifiedComponents: string[]
+  summaryText: string
+}

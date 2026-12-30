@@ -294,6 +294,16 @@ export function verifySelectionOnServer(
     }
   }
 
+  if (mapping.kind === "root") {
+    return {
+      ok: false,
+      status: 422,
+      code: "ROOT_COMPONENT_NOT_EDITABLE",
+      message:
+        "根组件 App 仅支持定位，修改共享状态或路由请清除引用后发起全局修改。",
+    }
+  }
+
   if (
     mapping.name !== selection.componentName ||
     mapping.start !== selection.start ||
@@ -465,6 +475,106 @@ function checkSnippetForbiddenNodes(node: Node): string | null {
   return null
 }
 
+const BANNED_COMPONENT_GLOBALS = new Set([
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "localStorage",
+  "sessionStorage",
+  "eval",
+  "Function",
+])
+
+function collectUseAppStateKeys(node: Node, out: Set<string>): boolean {
+  let usesHook = false
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    node.callee.name === "useAppState"
+  ) {
+    usesHook = true
+    const firstArg = node.arguments[0]
+    if (firstArg?.type === "Literal" && typeof firstArg.value === "string") {
+      out.add(firstArg.value)
+    } else {
+      out.add("__dynamic__")
+    }
+  }
+  const keys = (visitorKeys as Record<string, Array<string> | undefined>)[
+    node.type
+  ]
+  if (!keys) return usesHook
+  const record = node as unknown as Record<string, unknown>
+  for (const key of keys) {
+    const child = record[key]
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        if (typeof item === "object" && item !== null && "type" in item) {
+          if (collectUseAppStateKeys(item as Node, out)) usesHook = true
+        }
+      }
+    } else if (typeof child === "object" && child !== null && "type" in child) {
+      if (collectUseAppStateKeys(child as Node, out)) usesHook = true
+    }
+  }
+  return usesHook
+}
+
+function checkComponentSafety(node: Node): string | null {
+  if (
+    node.type === "CallExpression" &&
+    node.callee.type === "Identifier" &&
+    BANNED_COMPONENT_GLOBALS.has(node.callee.name)
+  ) {
+    return `组件替换代码中禁止调用受限全局 API "${node.callee.name}"。`
+  }
+  if (
+    node.type === "NewExpression" &&
+    node.callee.type === "Identifier" &&
+    BANNED_COMPONENT_GLOBALS.has(node.callee.name)
+  ) {
+    return `组件替换代码中禁止构造受限全局对象 "${node.callee.name}"。`
+  }
+  if (
+    node.type === "MemberExpression" &&
+    node.object.type === "Identifier" &&
+    ((node.object.name === "window" &&
+      !node.computed &&
+      node.property.type === "Identifier" &&
+      (node.property.name === "parent" ||
+        node.property.name === "top" ||
+        node.property.name === "localStorage" ||
+        node.property.name === "sessionStorage" ||
+        node.property.name === "fetch")) ||
+      (node.object.name === "document" &&
+        !node.computed &&
+        node.property.type === "Identifier" &&
+        node.property.name === "cookie"))
+  ) {
+    return `组件替换代码中禁止访问宿主或存储接口 "${node.object.name}.${node.property.name}"。`
+  }
+  const keys = (visitorKeys as Record<string, Array<string> | undefined>)[
+    node.type
+  ]
+  if (!keys) return null
+  const record = node as unknown as Record<string, unknown>
+  for (const key of keys) {
+    const child = record[key]
+    if (Array.isArray(child)) {
+      for (const item of child) {
+        if (typeof item === "object" && item !== null && "type" in item) {
+          const err = checkComponentSafety(item as Node)
+          if (err !== null) return err
+        }
+      }
+    } else if (typeof child === "object" && child !== null && "type" in child) {
+      const err = checkComponentSafety(child as Node)
+      if (err !== null) return err
+    }
+  }
+  return null
+}
+
 export function verifyAndApplyComponentPatch(
   baseJsx: string,
   baseVersionId: string,
@@ -472,6 +582,14 @@ export function verifyAndApplyComponentPatch(
   componentName: string,
   replacementSource: string
 ): { replacementSource: string; patchedJsx: string } {
+  if (componentName === "App") {
+    throw new PatchError(
+      422,
+      "ROOT_COMPONENT_NOT_EDITABLE",
+      "根组件 App 不允许通过组件局部替换修改。"
+    )
+  }
+
   // Verify range and baseVersionId upfront
   patchRange(baseJsx, baseVersionId, target, target.originalSource)
 
@@ -558,17 +676,49 @@ export function verifyAndApplyComponentPatch(
     )
   }
 
+  const safetyMsg = checkComponentSafety(replacementFn)
+  if (safetyMsg !== null) {
+    throw new PatchError(422, "COMPONENT_UNSAFE_OPERATION", safetyMsg)
+  }
+
+  const origStorageKeys = new Set<string>()
+  const nextStorageKeys = new Set<string>()
+  const origUsesStorage = collectUseAppStateKeys(originalFn, origStorageKeys)
+  const nextUsesStorage = collectUseAppStateKeys(replacementFn, nextStorageKeys)
+  if (
+    (!origUsesStorage && nextUsesStorage) ||
+    (origUsesStorage &&
+      Array.from(nextStorageKeys).some((k) => !origStorageKeys.has(k)))
+  ) {
+    throw new PatchError(
+      422,
+      "COMPONENT_STORAGE_CONTRACT_VIOLATION",
+      `组件 ${componentName} 不允许新增或变更外部 useAppState 存储键约定，请清除引用后发起全局修改。`
+    )
+  }
+
+  if (!originalFn.body || !replacementFn.body) {
+    throw new PatchError(
+      422,
+      "INVALID_COMPONENT_BODY",
+      `组件 ${componentName} 缺少有效的函数体。`
+    )
+  }
+
+  // Preserve the original declaration header byte-for-byte, replacing only the verified body.
+  const normalizedReplacement = `${target.originalSource.slice(0, originalFn.body.start)}${replacementSource.slice(replacementFn.body.start, replacementFn.body.end)}`
+
   const patchedJsx = patchRange(
     baseJsx,
     baseVersionId,
     target,
-    replacementSource
+    normalizedReplacement
   )
 
   // Verify everything outside [start, end) is preserved byte-for-byte
   if (
     patchedJsx.slice(0, target.start) !== baseJsx.slice(0, target.start) ||
-    patchedJsx.slice(target.start + replacementSource.length) !==
+    patchedJsx.slice(target.start + normalizedReplacement.length) !==
       baseJsx.slice(target.end)
   ) {
     throw new PatchError(
@@ -591,5 +741,5 @@ export function verifyAndApplyComponentPatch(
     )
   }
 
-  return { replacementSource, patchedJsx }
+  return { replacementSource: normalizedReplacement, patchedJsx }
 }

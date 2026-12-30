@@ -1097,7 +1097,7 @@ test("verifyAndApplyComponentPatch accepts valid BoardPage replacement and rejec
     BOARD_APP_JSX.slice(0, boardCmp.start)
   )
   assert.equal(
-    applied.patchedJsx.slice(boardCmp.start + validReplacement.length),
+    applied.patchedJsx.slice(boardCmp.start + applied.replacementSource.length),
     BOARD_APP_JSX.slice(boardCmp.end)
   )
   assert.ok(applied.patchedJsx.includes("新看板"))

@@ -7,6 +7,7 @@ import type {
   PublicMessage,
   Selection,
   StagedProposal,
+  VersionSummary,
 } from "./index"
 
 export type WorkspaceMode = "preview" | "select" | "code"
@@ -94,6 +95,10 @@ export type PreviewStageProps = {
 export type WorkspaceToolbarProps = {
   projectTitle: string
   versionLabel: string | null
+  versions?: VersionSummary[]
+  activeVersionId?: string | null
+  onRestoreVersion?: (sourceVersionId: string) => void
+  isBusy?: boolean
   mode: WorkspaceMode
   onModeChange: (mode: WorkspaceMode) => void
   stageStatus: WorkspaceStageStatus
