@@ -20,6 +20,7 @@ import {
 } from "lucide-react"
 import {
   Suspense,
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -159,6 +160,10 @@ function Workspace({
   const [mode, setMode] = useState<WorkspaceMode>("preview")
   const [pane, setPane] = useState(detail.version ? "preview" : "chat")
   const [readOnly, setReadOnly] = useState(false)
+  const openView = useCallback((next: "preview" | "code") => {
+    setMode(next)
+    setPane("preview")
+  }, [])
   // Promotion publishes the new index before the controller changes versions.
   const [index, setIndex] = useState<{
     versionId: string | null
@@ -221,6 +226,12 @@ function Workspace({
         >
           <ChatPanel
             messages={view.messages}
+            projectTitle={project.title}
+            versions={view.versions}
+            activeVersionId={view.activeVersionId}
+            mode={mode}
+            onOpenView={openView}
+            onRestoreVersion={workspace.restoreVersion}
             stageStatus={view.stageStatus}
             activeRequestId={view.activeRequestId}
             isBusy={

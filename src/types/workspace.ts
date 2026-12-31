@@ -42,6 +42,12 @@ export type ActiveCandidateRun = {
 
 export type ChatPanelProps = {
   messages: PublicMessage[]
+  projectTitle: string
+  versions: VersionSummary[]
+  activeVersionId: string | null
+  mode: WorkspaceMode
+  onOpenView: (mode: "preview" | "code") => void
+  onRestoreVersion: (sourceVersionId: string) => void
   stageStatus: WorkspaceStageStatus
   isBusy: boolean
   activeRequestId: string | null
