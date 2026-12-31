@@ -1,9 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import {
-  assertSameOrigin,
-  isValidUuid,
-  requireExistingVisitor,
-} from "../../db/auth.server.ts"
+import { assertSameOrigin, isValidUuid } from "../../db/auth.server.ts"
 import {
   createRestoreProposal,
   errorResponse,
@@ -32,9 +28,6 @@ export const Route = createFileRoute("/api/projects/$id/restore")({
           )
 
         try {
-          const visitor = requireExistingVisitor(request)
-          if (!visitor)
-            return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
           const parsed = restoreBodySchema.safeParse(
             await readJsonBody(request, 4096)
           )
@@ -46,7 +39,6 @@ export const Route = createFileRoute("/api/projects/$id/restore")({
             )
 
           const result = await createRestoreProposal({
-            visitorId: visitor.visitorId,
             projectId: params.id,
             ...parsed.data,
           })

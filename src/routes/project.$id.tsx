@@ -6,11 +6,7 @@ import {
   useLocation,
 } from "@tanstack/react-router"
 import { createClientOnlyFn, createServerFn } from "@tanstack/react-start"
-import {
-  appendResponseHeader,
-  getRequest,
-  setResponseHeader,
-} from "@tanstack/react-start/server"
+import { setResponseHeader } from "@tanstack/react-start/server"
 import { cn } from "cn"
 import {
   ArrowLeftIcon,
@@ -47,7 +43,7 @@ import {
   createWorkspaceController,
   getVersionLabel,
 } from "@/components/workspace/workspace-state"
-import { isValidUuid, resolveVisitor } from "@/db/auth.server"
+import { isValidUuid } from "@/db/auth.server"
 import { getProjectDetail } from "@/db/versions.server"
 import { isComponentsFeatureEnabled, isModelConfigured } from "@/lib/env.server"
 import type {
@@ -73,18 +69,10 @@ const getWorkspaceData = createServerFn({ method: "GET" })
     return data
   })
   .handler(async ({ data: { projectId } }) => {
-    const visitor = resolveVisitor(getRequest())
-    if (visitor.setCookieHeader)
-      appendResponseHeader("Set-Cookie", visitor.setCookieHeader)
     setResponseHeader("Cache-Control", "no-store")
-    if (visitor.isNew) throw notFound()
-    const detail = await getProjectDetail({
-      visitorId: visitor.visitorId,
-      projectId,
-    })
+    const detail = await getProjectDetail({ projectId })
     if (!detail) throw notFound()
     return {
-      visitorScope: visitor.visitorScope,
       detail,
       modelConfigured: isModelConfigured(),
       componentsEnabled: isComponentsFeatureEnabled(),
@@ -115,7 +103,7 @@ export const Route = createFileRoute("/project/$id")({
             <h1>找不到项目</h1>
           </EmptyTitle>
           <EmptyDescription>
-            请检查链接，或在创建项目的浏览器中打开。
+            请检查链接，或返回首页从最近项目中打开。
           </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
@@ -132,12 +120,7 @@ export const Route = createFileRoute("/project/$id")({
 
 function ProjectPage() {
   const data = Route.useLoaderData()
-  return (
-    <Workspace
-      key={`${data.visitorScope}:${data.detail.project.id}`}
-      data={data}
-    />
-  )
+  return <Workspace key={data.detail.project.id} data={data} />
 }
 
 function Workspace({
@@ -145,7 +128,7 @@ function Workspace({
 }: {
   data: Awaited<ReturnType<typeof getWorkspaceData>>
 }) {
-  const { detail, visitorScope, modelConfigured, componentsEnabled } = data
+  const { detail, modelConfigured, componentsEnabled } = data
   const { project } = detail
   const promotionRef = useRef<PreviewPromotionHandle>(null)
   const [workspace] = useState(() =>
@@ -157,7 +140,7 @@ function Workspace({
     workspace.getSnapshot
   )
   const [mode, setMode] = useState<WorkspaceMode>("preview")
-  const [pane, setPane] = useState(detail.version ? "preview" : "chat")
+  const [pane, setPane] = useState("chat")
   const [readOnly, setReadOnly] = useState(false)
   // Promotion publishes the new index before the controller changes versions.
   const [index, setIndex] = useState<{
@@ -248,6 +231,7 @@ function Workspace({
           )}
         >
           <WorkspaceToolbar
+            projectId={project.id}
             projectTitle={project.title}
             versionLabel={getVersionLabel(view.versions, view.activeVersionId)}
             versions={view.versions}
@@ -271,7 +255,6 @@ function Workspace({
             >
               <PreviewStage
                 projectId={project.id}
-                visitorScope={visitorScope}
                 mode={mode}
                 activeVersionId={view.activeVersionId}
                 activeFiles={view.activeFiles}

@@ -1,6 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { isValidUuid, resolveVisitor } from "@/db/auth.server"
+import { assertSameOrigin, isValidUuid } from "@/db/auth.server"
 import {
+  deleteProject,
   errorResponse,
   getProjectDetail,
   jsonResponse,
@@ -38,16 +39,8 @@ export const Route = createFileRoute("/api/projects/$id")({
           )
         }
 
-        const visitor = resolveVisitor(request)
-        if (visitor.isNew) {
-          return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found", {
-            setCookieHeader: visitor.setCookieHeader,
-          })
-        }
-
         try {
           const detail = await getProjectDetail({
-            visitorId: visitor.visitorId,
             projectId: params.id,
             versionId,
             requestId,
@@ -57,13 +50,38 @@ export const Route = createFileRoute("/api/projects/$id")({
             return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
           }
 
-          return jsonResponse(
-            {
-              visitorScope: visitor.visitorScope,
-              ...detail,
-            },
-            { status: 200 }
+          return jsonResponse(detail, { status: 200 })
+        } catch (error) {
+          return mapErrorToResponse(error)
+        }
+      },
+
+      DELETE: async ({ request, params }) => {
+        const originCheck = assertSameOrigin(request)
+        if (!originCheck.ok) {
+          return errorResponse(
+            403,
+            originCheck.reason,
+            "Cross-origin request rejected"
           )
+        }
+        if (!isValidUuid(params.id)) {
+          return errorResponse(
+            400,
+            "INVALID_PROJECT_ID",
+            "Project id must be a valid UUID"
+          )
+        }
+
+        try {
+          const deleted = await deleteProject({ projectId: params.id })
+          if (!deleted) {
+            return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
+          }
+          return new Response(null, {
+            status: 204,
+            headers: { "Cache-Control": "no-store" },
+          })
         } catch (error) {
           return mapErrorToResponse(error)
         }

@@ -1,9 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import {
-  assertSameOrigin,
-  isValidUuid,
-  requireExistingVisitor,
-} from "@/db/auth.server"
+import { assertSameOrigin, isValidUuid } from "@/db/auth.server"
 import {
   confirmCandidate,
   confirmVersionBodySchema,
@@ -54,14 +50,8 @@ export const Route = createFileRoute("/api/projects/$id/versions")({
           )
         }
 
-        const visitor = requireExistingVisitor(request)
-        if (!visitor) {
-          return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
-        }
-
         try {
           const result = await confirmCandidate({
-            visitorId: visitor.visitorId,
             projectId: params.id,
             ref: {
               requestId: parsed.data.requestId,

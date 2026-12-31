@@ -68,7 +68,7 @@ const hit = {
   matches: 1,
   rect: { top: 0, left: 0, width: 80, height: 32 },
 }
-const routeKey = "app-state:visitor:project:route"
+const routeKey = "app-state:project:route"
 
 function setup(
   t,
@@ -138,7 +138,6 @@ function setup(
   const events = []
   const props = {
     projectId: "project",
-    visitorScope: "visitor",
     includeComponents: true,
     promotionRef: { current: null },
     mode: "preview",
@@ -155,7 +154,7 @@ function setup(
     onActiveRuntimeError: (value) => events.push(["runtime", value]),
   }
   const stage = { props, workers, values, events }
-  stage.session = createPreviewSession("project", "visitor", (view) => {
+  stage.session = createPreviewSession("project", (view) => {
     stage.view = view
   })
   stage.session.update(props)
@@ -362,7 +361,6 @@ test("storage events only reload the stage after explicit confirmation and retai
   const active = await connect(t, stage.view.active)
   const eager = createAppStateStorage({
     projectId: "project",
-    visitorScope: "visitor",
   })
   const detach = eager.attachCrossTabListener(window)
   t.after(detach)

@@ -12,8 +12,8 @@
       "!src/routeTree.gen.ts",
       "!src/preview/generated",
       "!drizzle",
-      "!src/fixtures/**/*.jsx",
-      "!src/fixtures/**/*.css"
+      "!tests/fixtures/**/*.jsx",
+      "!tests/fixtures/**/*.css"
     ]
   },
   "formatter": {

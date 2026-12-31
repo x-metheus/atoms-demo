@@ -338,8 +338,8 @@ test("oxc-parser + oxc-transform native vs wasm32-wasip1 UTF-16 offset parity on
   assert.equal(wasmOut.map.mappings, nativeOut.map.mappings)
 })
 
-test("src/fixtures/board/App.jsx compiles cleanly with oxc-transform and resolveRoute passes all 12 edge cases", () => {
-  const boardPath = path.resolve(repoRoot, "src/fixtures/board/App.jsx")
+test("tests/fixtures/board/App.jsx compiles cleanly with oxc-transform and resolveRoute passes all 12 edge cases", () => {
+  const boardPath = path.resolve(repoRoot, "tests/fixtures/board/App.jsx")
   const source = fs.readFileSync(boardPath, "utf8")
 
   const parsed = nativeParseSync("App.jsx", source)
@@ -432,14 +432,10 @@ test("src/fixtures/board/App.jsx compiles cleanly with oxc-transform and resolve
 })
 
 test("storage.ts handles app-state key format, monotonic revisions, quota fallback warning, and cross-tab reload", () => {
-  assert.equal(
-    formatAppStateKey("visitor_1", "proj-42", "tasks"),
-    "app-state:visitor_1:proj-42:tasks"
-  )
+  assert.equal(formatAppStateKey("proj-42", "tasks"), "app-state:proj-42:tasks")
 
   const mem = createMemoryStorage()
   const store = createAppStateStorage({
-    visitorScope: "visitor_1",
     projectId: "proj-42",
     storage: mem,
   })
@@ -453,7 +449,7 @@ test("storage.ts handles app-state key format, monotonic revisions, quota fallba
   assert.equal(r1.revision, 2)
   assert.equal(r1.warning, null)
   assert.equal(
-    mem.getItem("app-state:visitor_1:proj-42:tasks"),
+    mem.getItem("app-state:proj-42:tasks"),
     JSON.stringify([{ id: "t1", title: "写测试" }])
   )
 
@@ -464,7 +460,7 @@ test("storage.ts handles app-state key format, monotonic revisions, quota fallba
   const crossTabEvents = []
   const unsub = store.subscribe((ev) => crossTabEvents.push(ev))
   mem.setItem(
-    "app-state:visitor_1:proj-42:tasks",
+    "app-state:proj-42:tasks",
     JSON.stringify([{ id: "t1", title: "跨标签同步" }])
   )
   const reloaded = store.reloadFromStorage("tasks", "cross-tab")
@@ -477,7 +473,6 @@ test("storage.ts handles app-state key format, monotonic revisions, quota fallba
   // Quota error fallback: keeps in-memory state updated, advances revision, sets warning.
   const quotaMem = createMemoryStorage({ throwOnSet: true })
   const quotaStore = createAppStateStorage({
-    visitorScope: "visitor_1",
     projectId: "proj-quota",
     storage: quotaMem,
   })
@@ -493,7 +488,6 @@ test("storage.ts handles app-state key format, monotonic revisions, quota fallba
 test("createPreviewBridge verifies source, enforces candidate write blocking, promotes atomically, and forwards inspector events", async () => {
   const mem = createMemoryStorage()
   const store = createAppStateStorage({
-    visitorScope: "visitor_1",
     projectId: "proj-bridge",
     storage: mem,
   })

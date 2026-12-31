@@ -2,30 +2,42 @@ import {
   createFileRoute,
   type HistoryState,
   Link,
+  useRouter,
 } from "@tanstack/react-router"
 import { createServerFn } from "@tanstack/react-start"
+import { setResponseHeader } from "@tanstack/react-start/server"
 import {
-  appendResponseHeader,
-  getRequest,
-  setResponseHeader,
-} from "@tanstack/react-start/server"
-import {
+  AppWindowIcon,
+  ArrowRightIcon,
   ArrowUpIcon,
   ArrowUpLeftIcon,
   AtomIcon,
   BookOpenIcon,
   CameraIcon,
-  ChevronRightIcon,
   CircleAlertIcon,
+  CircleCheckIcon,
+  CircleDashedIcon,
   DatabaseZapIcon,
+  EllipsisIcon,
+  ExternalLinkIcon,
   FolderOpenIcon,
   InfoIcon,
   KanbanIcon,
-  PlayIcon,
+  Trash2Icon,
 } from "lucide-react"
-import { useRef, useState } from "react"
+import { type CSSProperties, Fragment, useRef, useState } from "react"
 import { z } from "zod/mini"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -35,6 +47,14 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import {
   Empty,
   EmptyDescription,
@@ -54,37 +74,22 @@ import {
   Item,
   ItemActions,
   ItemContent,
-  ItemDescription,
   ItemGroup,
   ItemMedia,
+  ItemSeparator,
   ItemTitle,
 } from "@/components/ui/item"
-import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from "@/components/ui/tooltip"
-import { resolveVisitor } from "@/db/auth.server"
 import { listProjects } from "@/db/versions.server"
 import { isModelConfigured } from "@/lib/env.server"
 import type { ProjectSummary } from "@/types"
 
 const getHomeData = createServerFn({ method: "GET" }).handler(async () => {
-  const visitor = resolveVisitor(getRequest())
-  if (visitor.setCookieHeader) {
-    appendResponseHeader("Set-Cookie", visitor.setCookieHeader)
-  }
   setResponseHeader("Cache-Control", "no-store")
 
-  const result = await listProjects({
-    visitorId: visitor.visitorId,
-    limit: 20,
-  }).catch(() => null)
+  const result = await listProjects({ limit: 20 }).catch(() => null)
 
   return {
-    visitorScope: visitor.visitorScope,
     projects: result?.projects ?? [],
     modelConfigured: isModelConfigured(),
     dbAvailable: result !== null,
@@ -120,7 +125,6 @@ const examples = [
 ]
 
 const createdProjectSchema = z.object({ project: z.object({ id: z.uuid() }) })
-type ProjectSource = "prompt" | "board"
 
 declare module "@tanstack/react-router" {
   interface HistoryState {
@@ -153,24 +157,19 @@ function HomePage() {
   const navigate = Route.useNavigate()
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const [prompt, setPrompt] = useState("")
-  const [creating, setCreating] = useState<ProjectSource | null>(null)
+  const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const busy = creating !== null
-  const canGenerate = dbAvailable && modelConfigured && !busy && !!prompt.trim()
+  const canGenerate =
+    dbAvailable && modelConfigured && !creating && !!prompt.trim()
 
-  async function startProject(source: ProjectSource) {
-    if (busy || !dbAvailable || (source === "prompt" && !canGenerate)) return
-    setCreating(source)
+  async function startProject() {
+    if (!canGenerate) return
+    setCreating(true)
     setError(null)
     const message = prompt.trim()
-    const body =
-      source === "board"
-        ? { seedId: "board" }
-        : {
-            title: Array.from(message.replace(/\s+/g, " "))
-              .slice(0, 24)
-              .join(""),
-          }
+    const body = {
+      title: Array.from(message.replace(/\s+/g, " ")).slice(0, 24).join(""),
+    }
     try {
       const response = await fetch("/api/projects", {
         method: "POST",
@@ -189,15 +188,12 @@ function HomePage() {
       await navigate({
         to: "/project/$id",
         params: { id: project.id },
-        state:
-          source === "prompt"
-            ? storePendingPrompt(project.id, message)
-            : undefined,
+        state: storePendingPrompt(project.id, message),
       })
     } catch {
       setError("无法打开项目，请检查网络并刷新页面，在最近项目中查看创建结果。")
     } finally {
-      setCreating(null)
+      setCreating(false)
     }
   }
 
@@ -208,26 +204,6 @@ function HomePage() {
           <AtomIcon aria-hidden="true" />
           Atoms Demo
         </span>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                size="lg"
-                variant={modelConfigured ? "outline" : "default"}
-                disabled={!dbAvailable || busy}
-                onClick={() => void startProject("board")}
-              />
-            }
-          >
-            {creating === "board" ? (
-              <Spinner data-icon="inline-start" />
-            ) : (
-              <PlayIcon data-icon="inline-start" />
-            )}
-            {creating === "board" ? "正在复制看板" : "打开已生成示例"}
-          </TooltipTrigger>
-          <TooltipContent>复制一份项目看板，无需调用模型。</TooltipContent>
-        </Tooltip>
       </header>
 
       <main className="flex flex-col gap-10 pb-10">
@@ -244,11 +220,11 @@ function HomePage() {
           <form
             onSubmit={(event) => {
               event.preventDefault()
-              void startProject("prompt")
+              void startProject()
             }}
           >
             <FieldGroup>
-              <Field data-disabled={busy}>
+              <Field data-disabled={creating}>
                 <FieldLabel className="sr-only" htmlFor="project-prompt">
                   应用需求
                 </FieldLabel>
@@ -260,7 +236,7 @@ function HomePage() {
                     placeholder="例如，做一个旅行清单，按目的地整理物品，出发前逐项勾选…"
                     value={prompt}
                     maxLength={MAX_PROMPT_LENGTH}
-                    disabled={busy}
+                    disabled={creating}
                     onChange={(event) => setPrompt(event.target.value)}
                     onKeyDown={(event) => {
                       if (
@@ -291,12 +267,12 @@ function HomePage() {
                       size="sm"
                       disabled={!canGenerate}
                     >
-                      {creating === "prompt" ? (
+                      {creating ? (
                         <Spinner data-icon="inline-start" />
                       ) : (
                         <ArrowUpIcon data-icon="inline-start" />
                       )}
-                      {creating === "prompt" ? "正在创建" : "生成应用"}
+                      {creating ? "正在创建" : "生成应用"}
                     </InputGroupButton>
                   </InputGroupAddon>
                 </InputGroup>
@@ -308,7 +284,7 @@ function HomePage() {
               <DatabaseZapIcon />
               <AlertTitle>数据库暂时不可用</AlertTitle>
               <AlertDescription>
-                暂时无法创建项目、打开示例或读取最近项目，请稍后刷新页面。
+                暂时无法创建项目或读取最近项目，请稍后刷新页面。
                 {!modelConfigured && "模型尚未配置，实时生成已关闭。"}
               </AlertDescription>
             </Alert>
@@ -317,7 +293,7 @@ function HomePage() {
               <InfoIcon />
               <AlertTitle>实时生成已关闭</AlertTitle>
               <AlertDescription>
-                当前未配置模型。你仍可打开已生成示例，或继续使用最近项目中的已保存应用。
+                当前未配置模型。你仍可在最近项目中打开已保存应用进行预览。
               </AlertDescription>
             </Alert>
           ) : null}
@@ -348,7 +324,7 @@ function HomePage() {
                     size="sm"
                     className="cursor-pointer after:absolute after:inset-0 active:not-aria-[haspopup]:translate-none"
                     aria-label={`填入${title}示例并编辑`}
-                    disabled={busy}
+                    disabled={creating}
                     onClick={() => {
                       setPrompt(example)
                       promptRef.current?.focus()
@@ -369,16 +345,225 @@ function HomePage() {
 }
 
 const projectDate = new Intl.DateTimeFormat("zh-CN", {
-  dateStyle: "medium",
-  timeStyle: "short",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
   timeZone: "Asia/Shanghai",
 })
+
+function ProjectActions({
+  project,
+  updated,
+}: {
+  project: ProjectSummary
+  updated: string
+}) {
+  const router = useRouter()
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  async function handleDelete() {
+    if (deleting) return
+    setDeleting(true)
+    setError(null)
+    try {
+      const response = await fetch(`/api/projects/${project.id}`, {
+        method: "DELETE",
+      })
+      // Another visitor may already have deleted this shared project.
+      if (!response.ok && response.status !== 404) {
+        setError(
+          response.status === 429
+            ? "项目正在生成或修复中，请稍后重试。"
+            : "删除项目失败，请稍后重试。"
+        )
+        return
+      }
+      await router.invalidate({ sync: true })
+      setConfirmDelete(false)
+    } catch {
+      setError("网络连接异常，请刷新页面确认删除结果。")
+    } finally {
+      setDeleting(false)
+    }
+  }
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              ref={triggerRef}
+              variant="ghost"
+              size="icon-lg"
+              className="cursor-pointer"
+            />
+          }
+          aria-label={`更多操作，${project.title}，更新于 ${updated}`}
+        >
+          <EllipsisIcon
+            aria-hidden="true"
+            className="text-muted-foreground group-hover/button:text-foreground group-aria-expanded/button:text-foreground"
+          />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          className="w-40 p-1.5"
+          finalFocus={confirmDelete ? false : undefined}
+        >
+          <DropdownMenuGroup>
+            {project.currentVersionId ? (
+              <DropdownMenuItem
+                className="min-h-9 cursor-pointer"
+                render={
+                  <Link
+                    to="/preview/$id"
+                    params={{ id: project.id }}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    preload={false}
+                  />
+                }
+              >
+                <ExternalLinkIcon aria-hidden="true" />
+                预览应用<span className="sr-only">（在新标签页打开）</span>
+              </DropdownMenuItem>
+            ) : (
+              <DropdownMenuItem disabled className="min-h-9">
+                <ExternalLinkIcon aria-hidden="true" />
+                生成后可预览
+              </DropdownMenuItem>
+            )}
+          </DropdownMenuGroup>
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuItem
+              className="min-h-9 cursor-pointer"
+              variant="destructive"
+              onClick={() => setConfirmDelete(true)}
+            >
+              <Trash2Icon aria-hidden="true" />
+              删除项目
+            </DropdownMenuItem>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <AlertDialog
+        open={confirmDelete}
+        onOpenChange={(next) => {
+          if (deleting) return
+          setConfirmDelete(next)
+          setError(null)
+        }}
+      >
+        <AlertDialogContent finalFocus={triggerRef}>
+          <AlertDialogHeader>
+            <AlertDialogTitle className="wrap-anywhere">
+              删除项目「{project.title}」？
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              该项目更新于 {updated}
+              。删除后，所有访客都将无法访问项目、对话和历史版本。应用内无法撤销。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {error && (
+            <Alert variant="destructive">
+              <CircleAlertIcon />
+              <AlertTitle>{error}</AlertTitle>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleting}>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleting}
+              onClick={handleDelete}
+            >
+              {deleting && <Spinner data-icon="inline-start" />}
+              {deleting ? "正在删除" : "确认删除"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  )
+}
+
+function RecentProjectRow({ project }: { project: ProjectSummary }) {
+  const updated = projectDate.format(new Date(project.updatedAt))
+  // Keep the same icon color when projects with identical titles change order.
+  const hue = Number.parseInt(project.id.slice(0, 4), 16) % 360
+  const StatusIcon = project.currentVersionId
+    ? CircleCheckIcon
+    : CircleDashedIcon
+
+  return (
+    <Item className="flex-nowrap gap-0 rounded-none border-0 p-0 pr-2 hover:bg-muted/60 has-focus-visible:bg-muted/60 has-[a:focus-visible]:inset-ring-2 has-[a:focus-visible]:inset-ring-ring sm:pr-3">
+      <Link
+        to="/project/$id"
+        params={{ id: project.id }}
+        className="group/open flex min-w-0 flex-1 items-center gap-3 py-3 pr-2 pl-3 outline-none sm:gap-3.5 sm:px-4"
+      >
+        <ItemMedia
+          aria-hidden="true"
+          className="size-9 rounded-xl bg-project-icon/10 text-project-icon max-[360px]:hidden"
+          style={{ "--project-hue": hue } as CSSProperties}
+        >
+          <AppWindowIcon size={20} strokeWidth={1.75} />
+        </ItemMedia>
+        <ItemContent className="min-w-0 gap-1.5 md:flex-row md:items-center md:gap-6">
+          <ItemTitle className="max-w-full min-w-0 md:flex-1">
+            <span className="truncate" title={project.title}>
+              {project.title}
+            </span>
+            <ArrowRightIcon
+              aria-hidden="true"
+              size={16}
+              className="shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover/open:opacity-100 group-focus-visible/open:opacity-100 motion-reduce:transition-none pointer-coarse:hidden"
+            />
+          </ItemTitle>
+          <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground md:gap-6">
+            <Badge variant="outline">
+              <StatusIcon data-icon="inline-start" aria-hidden="true" />
+              {project.currentVersionId ? "已生成" : "待生成"}
+            </Badge>
+            <time
+              className="whitespace-nowrap tabular-nums"
+              dateTime={project.updatedAt}
+              title={`更新于 ${updated}（北京时间）`}
+            >
+              <span className="max-[430px]:sr-only">更新于 </span>
+              {updated}
+            </time>
+          </div>
+        </ItemContent>
+      </Link>
+      <ItemActions>
+        <ProjectActions project={project} updated={updated} />
+      </ItemActions>
+    </Item>
+  )
+}
 
 function RecentProjects({ projects }: { projects: ProjectSummary[] }) {
   return (
     <section className="flex flex-col gap-4">
-      <h2 className="text-lg font-semibold">最近项目</h2>
-      <Separator />
+      <h2 className="flex items-center gap-2 text-lg font-semibold">
+        最近项目
+        {projects.length > 0 && (
+          <Badge
+            variant="secondary"
+            aria-label={`当前显示 ${projects.length} 个项目`}
+          >
+            {projects.length}
+          </Badge>
+        )}
+      </h2>
       {projects.length === 0 ? (
         <Empty>
           <EmptyHeader>
@@ -387,39 +572,17 @@ function RecentProjects({ projects }: { projects: ProjectSummary[] }) {
             </EmptyMedia>
             <EmptyTitle>还没有项目</EmptyTitle>
             <EmptyDescription>
-              打开已生成示例后，你的看板副本会显示在这里。
+              输入需求生成应用后，你的项目会显示在这里。
             </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (
-        <ItemGroup>
-          {projects.map(({ id, title, updatedAt, currentVersionId }) => (
-            <Item
-              key={id}
-              size="sm"
-              variant="outline"
-              render={<Link to="/project/$id" params={{ id }} />}
-            >
-              <ItemContent className="min-w-0">
-                <ItemTitle className="max-w-full">
-                  <span className="truncate">{title}</span>
-                </ItemTitle>
-                <ItemDescription>
-                  更新于{" "}
-                  <time dateTime={updatedAt} title="北京时间">
-                    {projectDate.format(new Date(updatedAt))}
-                  </time>
-                </ItemDescription>
-              </ItemContent>
-              <ItemActions>
-                <Badge variant={currentVersionId ? "secondary" : "outline"}>
-                  {currentVersionId ? "已生成" : "待生成"}
-                </Badge>
-                <ItemMedia variant="icon">
-                  <ChevronRightIcon />
-                </ItemMedia>
-              </ItemActions>
-            </Item>
+        <ItemGroup className="gap-0 overflow-hidden rounded-2xl border bg-card shadow-xs">
+          {projects.map((project, index) => (
+            <Fragment key={project.id}>
+              {index > 0 && <ItemSeparator className="my-0" />}
+              <RecentProjectRow project={project} />
+            </Fragment>
           ))}
         </ItemGroup>
       )}

@@ -2,13 +2,14 @@ import { Link } from "@tanstack/react-router"
 import {
   ArrowLeftIcon,
   CodeXmlIcon,
+  ExternalLinkIcon,
   HistoryIcon,
   MonitorIcon,
   MousePointer2Icon,
 } from "lucide-react"
 import { useState } from "react"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, buttonVariants } from "@/components/ui/button"
 import {
   Item,
   ItemActions,
@@ -28,6 +29,11 @@ import {
 import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip"
 import type {
   WorkspaceMode,
   WorkspaceStageStatus,
@@ -138,6 +144,7 @@ function VersionHistory({
 }
 
 export function WorkspaceToolbar({
+  projectId,
   projectTitle,
   mode,
   onModeChange,
@@ -177,7 +184,7 @@ export function WorkspaceToolbar({
           </Badge>
         )}
       </div>
-      <div className="flex w-full justify-center sm:w-auto">
+      <div className="flex w-full flex-wrap items-center justify-center gap-2 sm:w-auto">
         <ToggleGroup
           aria-label="工作台视图"
           variant="outline"
@@ -202,6 +209,31 @@ export function WorkspaceToolbar({
             Code
           </ToggleGroupItem>
         </ToggleGroup>
+        {hasFiles ? (
+          <Tooltip>
+            <TooltipTrigger
+              className={buttonVariants({ variant: "outline", size: "sm" })}
+              render={
+                <Link
+                  to="/preview/$id"
+                  params={{ id: projectId }}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  preload={false}
+                />
+              }
+            >
+              <ExternalLinkIcon data-icon="inline-start" />
+              独立预览
+            </TooltipTrigger>
+            <TooltipContent>在新标签页打开独立预览</TooltipContent>
+          </Tooltip>
+        ) : (
+          <Button variant="outline" size="sm" disabled>
+            <ExternalLinkIcon data-icon="inline-start" />
+            独立预览
+          </Button>
+        )}
       </div>
     </header>
   )

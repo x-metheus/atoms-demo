@@ -11,7 +11,7 @@ import {
   streamText,
 } from "ai"
 import { z } from "zod"
-import { assertSameOrigin, requireExistingVisitor } from "../db/auth.server.ts"
+import { assertSameOrigin } from "../db/auth.server.ts"
 import {
   errorResponse,
   getDefaultService,
@@ -406,7 +406,7 @@ async function executeTurn(run: Run, send: Send, signal: AbortSignal) {
     } catch {
       // A cancellation or another terminal transition may have won the row lock.
       const current = await service
-        .getRequestStatus({ visitorId: ref.visitorId, projectId, requestId })
+        .getRequestStatus({ projectId, requestId })
         .catch(() => null)
       if (
         current &&
@@ -474,7 +474,6 @@ function streamTurn(run: Run) {
 
 async function startChat(
   service: VersionsService,
-  visitorId: string,
   input: ChatRequest,
   deps: AgentDependencies
 ) {
@@ -487,7 +486,6 @@ async function startChat(
   const { projectId, requestId, baseVersionId } = input
   const started = await service.beginChatTurn({
     ...input,
-    visitorId,
     ensureModel: deps.model ? undefined : getModelEnv,
   })
   if (started.action === "replay") {
@@ -502,7 +500,6 @@ async function startChat(
     model: deps.model ?? configuredModel(),
     maxContextBytes: deps.maxContextBytes,
     ref: {
-      visitorId,
       projectId,
       requestId,
       baseVersionId,
@@ -518,14 +515,12 @@ async function startChat(
 
 async function startRepair(
   service: VersionsService,
-  visitorId: string,
   input: RepairRequest,
   deps: AgentDependencies
 ) {
   const { projectId, diagnostic, ...incoming } = input
   const { requestId, baseVersionId } = incoming
   const claim = await service.claimRepairSlot({
-    visitorId,
     projectId,
     incoming,
     diagnostic,
@@ -533,7 +528,6 @@ async function startRepair(
   })
   if (claim.action === "ignore") {
     const { status, versionId } = await service.getRequestStatus({
-      visitorId,
       projectId,
       requestId,
     })
@@ -561,7 +555,6 @@ async function startRepair(
     model: deps.model ?? configuredModel(),
     maxContextBytes: deps.maxContextBytes,
     ref: {
-      visitorId,
       projectId,
       requestId,
       baseVersionId,
@@ -584,38 +577,23 @@ export async function handleChatPost(
   if (!origin.ok)
     return errorResponse(403, origin.reason, "Cross-origin request rejected")
   try {
-    const visitor = requireExistingVisitor(request)
-    if (!visitor)
-      return errorResponse(404, "PROJECT_NOT_FOUND", "Project not found")
     // An escaped selection can be up to six JSON bytes per source byte.
     const raw = await readJsonBody(
       request,
       operation === "chat" ? 8 * MAX_APP_FILE_BYTES : 32 * 1024
     )
-    const { visitorId } = visitor
     if (operation === "chat") {
       const input = chatBodySchema.parse(raw)
-      return await startChat(
-        deps.service ?? getDefaultService(),
-        visitorId,
-        input,
-        deps
-      )
+      return await startChat(deps.service ?? getDefaultService(), input, deps)
     }
     if (operation === "repair") {
       const input = repairBodySchema.parse(raw)
-      return await startRepair(
-        deps.service ?? getDefaultService(),
-        visitorId,
-        input,
-        deps
-      )
+      return await startRepair(deps.service ?? getDefaultService(), input, deps)
     }
     const input = cancelBodySchema.parse(raw)
-    const result = await (deps.service ?? getDefaultService()).cancelRequest({
-      ...input,
-      visitorId,
-    })
+    const result = await (deps.service ?? getDefaultService()).cancelRequest(
+      input
+    )
     if (result.status === "cancelled") controllers.get(key(input))?.abort()
     return jsonResponse(result)
   } catch (error) {

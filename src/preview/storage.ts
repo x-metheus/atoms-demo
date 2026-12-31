@@ -26,7 +26,6 @@ export interface StorageChangeEvent {
 }
 
 export interface AppStateStorageOptions {
-  visitorScope: string
   projectId: string
   storage?: StorageLike | null
 }
@@ -37,7 +36,6 @@ export interface CrossTabListenerOptions {
 }
 
 export interface AppStateStorage {
-  readonly visitorScope: string
   readonly projectId: string
   getPrefix: () => string
   makeKey: (key: string) => string
@@ -89,22 +87,16 @@ function sanitizeSegment(segment: string, label: string): string {
   return segment
 }
 
-export function formatAppStateKey(
-  visitorScope: string,
-  projectId: string,
-  key: string
-): string {
-  const safeVisitor = sanitizeSegment(visitorScope, "visitorScope")
+export function formatAppStateKey(projectId: string, key: string): string {
   const safeProject = sanitizeSegment(projectId, "projectId")
-  return `app-state:${safeVisitor}:${safeProject}:${key}`
+  return `app-state:${safeProject}:${key}`
 }
 
 export function createAppStateStorage(
   options: AppStateStorageOptions
 ): AppStateStorage {
-  const visitorScope = sanitizeSegment(options.visitorScope, "visitorScope")
   const projectId = sanitizeSegment(options.projectId, "projectId")
-  const prefix = `app-state:${visitorScope}:${projectId}:`
+  const prefix = `app-state:${projectId}:`
   const backingStorage =
     options.storage !== undefined ? options.storage : resolveDefaultStorage()
 
@@ -345,7 +337,6 @@ export function createAppStateStorage(
   }
 
   return {
-    visitorScope,
     projectId,
     getPrefix: () => prefix,
     makeKey,

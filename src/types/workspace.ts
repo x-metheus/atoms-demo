@@ -71,7 +71,6 @@ export type PreviewPromotionHandle = {
 
 export type PreviewStageProps = {
   projectId: string
-  visitorScope: string
   mode: WorkspaceMode
   activeVersionId: string | null
   activeFiles: AppFiles | null
@@ -93,6 +92,7 @@ export type PreviewStageProps = {
 }
 
 export type WorkspaceToolbarProps = {
+  projectId: string
   projectTitle: string
   versionLabel: string | null
   versions?: VersionSummary[]

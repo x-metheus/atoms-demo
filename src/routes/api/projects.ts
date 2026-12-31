@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { assertSameOrigin, resolveVisitor } from "@/db/auth.server"
+import { assertSameOrigin } from "@/db/auth.server"
 import {
   createProject,
   createProjectBodySchema,
@@ -13,7 +13,6 @@ export const Route = createFileRoute("/api/projects")({
   server: {
     handlers: {
       GET: async ({ request }) => {
-        const visitor = resolveVisitor(request)
         try {
           const url = new URL(request.url)
           const cursor = url.searchParams.get("cursor")
@@ -25,31 +24,26 @@ export const Route = createFileRoute("/api/projects")({
               return errorResponse(
                 400,
                 "INVALID_LIMIT",
-                "limit must be a positive integer",
-                { setCookieHeader: visitor.setCookieHeader }
+                "limit must be a positive integer"
               )
             }
             limit = Number.parseInt(rawLimit, 10)
           }
 
           const result = await listProjects({
-            visitorId: visitor.visitorId,
             cursor,
             limit,
           })
 
           return jsonResponse(
             {
-              visitorScope: visitor.visitorScope,
               projects: result.projects,
               nextCursor: result.nextCursor,
             },
-            { status: 200, setCookieHeader: visitor.setCookieHeader }
+            { status: 200 }
           )
         } catch (error) {
-          return mapErrorToResponse(error, {
-            setCookieHeader: visitor.setCookieHeader,
-          })
+          return mapErrorToResponse(error)
         }
       },
 
@@ -87,25 +81,14 @@ export const Route = createFileRoute("/api/projects")({
           )
         }
 
-        const visitor = resolveVisitor(request)
         try {
           const project = await createProject({
-            visitorId: visitor.visitorId,
             title: parsed.data.title,
-            seedId: parsed.data.seedId,
           })
 
-          return jsonResponse(
-            {
-              project,
-              visitorScope: visitor.visitorScope,
-            },
-            { status: 201, setCookieHeader: visitor.setCookieHeader }
-          )
+          return jsonResponse({ project }, { status: 201 })
         } catch (error) {
-          return mapErrorToResponse(error, {
-            setCookieHeader: visitor.setCookieHeader,
-          })
+          return mapErrorToResponse(error)
         }
       },
     },

@@ -15,7 +15,6 @@ export const projects = pgTable(
   "projects",
   {
     id: uuid("id").defaultRandom().primaryKey(),
-    visitorId: uuid("visitor_id").notNull(),
     title: text("title").notNull(),
     currentVersionId: uuid("current_version_id").references(
       (): AnyPgColumn => versions.id,
@@ -27,10 +26,9 @@ export const projects = pgTable(
     updatedAt: timestamp("updated_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
-  (table) => [
-    index("projects_visitor_updated_idx").on(table.visitorId, table.updatedAt),
-  ]
+  (table) => [index("projects_updated_idx").on(table.updatedAt)]
 )
 
 export const versions = pgTable(

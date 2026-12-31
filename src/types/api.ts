@@ -21,17 +21,14 @@ export type ApiErrorBody = {
 
 export type CreateProjectResponse = {
   project: ProjectSummary
-  visitorScope: string
 }
 
 export type ListProjectsResponse = {
-  visitorScope: string
   projects: ProjectSummary[]
   nextCursor: string | null
 }
 
 export type ProjectDetailResponse = {
-  visitorScope: string
   project: ProjectSummary
   version: VersionSnapshot | null
   versions: VersionSummary[]

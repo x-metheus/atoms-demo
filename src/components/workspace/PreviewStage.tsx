@@ -169,10 +169,9 @@ class MountTimeout extends Error {}
 /** One project owns its worker, storage namespace and both frame lifetimes. */
 export function createPreviewSession(
   projectId: string,
-  visitorScope: string,
   setView: (view: StageView) => void
 ) {
-  const storage = createAppStateStorage({ projectId, visitorScope })
+  const storage = createAppStateStorage({ projectId })
   let compiler = startCompiler()
   let props: PreviewStageProps
   let active: Run | null = null
@@ -605,17 +604,17 @@ export function createPreviewSession(
 }
 
 export function PreviewStage(props: PreviewStageProps) {
-  const { projectId, visitorScope } = props
+  const { projectId } = props
   const session = useRef<ReturnType<typeof createPreviewSession> | null>(null)
   const [view, setView] = useState<StageView | null>(null)
   useEffect(() => {
-    const current = createPreviewSession(projectId, visitorScope, setView)
+    const current = createPreviewSession(projectId, setView)
     session.current = current
     return () => {
       current.dispose()
       session.current = null
     }
-  }, [projectId, visitorScope])
+  }, [projectId])
   useEffect(() => {
     session.current?.update(props)
   }, [props])

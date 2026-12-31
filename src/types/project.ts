@@ -138,13 +138,3 @@ export type RequestExecutionStatus = {
   proposal?: StagedProposal | null
   stopReason?: string
 }
-
-export type SeedId = "board"
-
-export type SeedDefinition = {
-  id: SeedId
-  title: string
-  summary: string
-  prompt: string
-  files: AppFiles
-}

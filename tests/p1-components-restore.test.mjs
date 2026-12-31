@@ -4,7 +4,6 @@ import { it } from "node:test"
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test"
 import { eq } from "drizzle-orm"
 import { handleChatPost } from "../src/agent/agent.server.ts"
-import { signVisitorId } from "../src/db/auth.server.ts"
 import { getDb, getPool } from "../src/db/client.server.ts"
 import { projects } from "../src/db/schema.ts"
 import {
@@ -22,7 +21,6 @@ import {
 } from "../src/preview/instrument.ts"
 import { Route as restoreRoute } from "../src/routes/api/projects.$id.restore.ts"
 
-process.env.VISITOR_COOKIE_SECRET = randomUUID()
 delete process.env.ATOMS_ENABLE_COMPONENTS
 
 const header = "function BoardPage(\r\n  { tasks, onOpen }\r\n) "
@@ -133,11 +131,10 @@ function snapshot(projectId, source) {
 }
 
 function setup(...outputs) {
-  const owner = { projectId: randomUUID(), visitorId: randomUUID() }
+  const owner = { projectId: randomUUID() }
   const current = snapshot(owner.projectId, files)
   const project = {
     id: owner.projectId,
-    visitorId: owner.visitorId,
     currentVersionId: current.id,
   }
   const versions = [current]
@@ -149,8 +146,7 @@ function setup(...outputs) {
     return parent
   }
   const tx = {
-    findProjectForVisitor: (id, visitorId) =>
-      id === project.id && visitorId === project.visitorId ? project : null,
+    findProject: (id) => (id === project.id ? project : null),
     findVersionInProject: (id, versionId) =>
       versions.find((v) => v.projectId === id && v.id === versionId) ?? null,
     lockAssistantMessage: (id, requestId) =>
@@ -190,9 +186,9 @@ function setup(...outputs) {
     repo: {
       ...tx,
       findAssistantMessage: tx.lockAssistantMessage,
-      withTransaction(fn, visitor) {
+      withTransaction(fn, scope) {
         const busy =
-          visitor?.id === owner.visitorId &&
+          scope?.projectId === owner.projectId &&
           messages.some((m) => ["generating", "repairing"].includes(m.status))
         return fn(tx, busy)
       },
@@ -210,7 +206,6 @@ function setup(...outputs) {
         method: "POST",
         headers: {
           origin: "https://demo.test",
-          cookie: `atoms_vid=${signVisitorId(owner.visitorId, process.env.VISITOR_COOKIE_SECRET)}`,
           "Content-Type": "application/json",
         },
         body: JSON.stringify(payload),
@@ -283,12 +278,7 @@ async function stream(response) {
   }
 }
 
-function restorePost(
-  projectId,
-  visitorId,
-  payload,
-  origin = "https://demo.test"
-) {
+function restorePost(projectId, payload, origin = "https://demo.test") {
   return restoreRoute.options.server.handlers.POST({
     params: { id: projectId },
     request: new Request(
@@ -297,9 +287,6 @@ function restorePost(
         method: "POST",
         headers: {
           origin,
-          cookie: visitorId
-            ? `atoms_vid=${signVisitorId(visitorId, process.env.VISITOR_COOKIE_SECRET)}`
-            : "",
           "Content-Type": "application/json",
         },
         body: typeof payload === "string" ? payload : JSON.stringify(payload),
@@ -308,26 +295,24 @@ function restorePost(
   })
 }
 
-it("T16 restore POST requires same-origin, signed visitor, valid project and bounded strict JSON", async () => {
+it("T16 restore POST requires same-origin, valid project and bounded strict JSON", async () => {
   const project = randomUUID()
-  const visitor = randomUUID()
   const request = {
     requestId: randomUUID(),
     baseVersionId: null,
     sourceVersionId: randomUUID(),
   }
   assert.equal(
-    (await restorePost(project, visitor, request, "https://other.test")).status,
+    (await restorePost(project, request, "https://other.test")).status,
     403
   )
-  assert.equal((await restorePost(project, null, request)).status, 404)
-  assert.equal((await restorePost("bad", visitor, request)).status, 400)
+  assert.equal((await restorePost("bad", request)).status, 400)
   for (const [payload, code] of [
     ["{", "INVALID_JSON"],
     [" ".repeat(5000), "REQUEST_TOO_LARGE"],
     [{ ...request, files }, "INVALID_REQUEST_BODY"],
   ]) {
-    const response = await restorePost(project, visitor, payload)
+    const response = await restorePost(project, payload)
     assert.equal(response.status, 400)
     assert.equal((await response.json()).error.code, code)
   }
@@ -336,11 +321,12 @@ it("T16 restore POST requires same-origin, signed visitor, valid project and bou
 it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed snapshot", {
   skip: !process.env.DATABASE_URL && "DATABASE_URL is not configured",
 }, async () => {
-  const visitorId = randomUUID()
   const service = getDefaultService()
+  let createdProjectId = null
   try {
-    const { id: projectId } = await service.createProject({ visitorId })
-    const owner = { projectId, visitorId }
+    const { id: projectId } = await service.createProject()
+    createdProjectId = projectId
+    const owner = { projectId }
     const save = async (baseVersionId, source) => {
       const turn = {
         ...owner,
@@ -360,7 +346,7 @@ it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed 
     const sourceVersionId = await save(null, olderFiles)
     const baseVersionId = await save(sourceVersionId, files)
     const request = { sourceVersionId, baseVersionId, requestId: randomUUID() }
-    const restore = () => restorePost(projectId, visitorId, request)
+    const restore = () => restorePost(projectId, request)
     const [first, replay] = await Promise.all([restore(), restore()])
     assert.equal(first.status, 200)
     assert.equal(replay.status, 200)
@@ -380,7 +366,9 @@ it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed 
     assert.equal(detail.messages.length, 6)
   } finally {
     try {
-      await getDb().delete(projects).where(eq(projects.visitorId, visitorId))
+      if (createdProjectId) {
+        await getDb().delete(projects).where(eq(projects.id, createdProjectId))
+      }
     } finally {
       await getPool().end()
     }
@@ -455,7 +443,7 @@ it("T16 rejects forged restore bodies, foreign sources, stale bases and competin
     s.service.createRestoreProposal({ ...s.owner, ...body, ...patch })
   const foreign = snapshot(randomUUID(), olderFiles)
   s.versions.push(foreign)
-  await assert.rejects(restore({ visitorId: randomUUID() }), {
+  await assert.rejects(restore({ projectId: randomUUID() }), {
     statusCode: 404,
     code: "PROJECT_NOT_FOUND",
   })
@@ -474,7 +462,7 @@ it("T16 rejects forged restore bodies, foreign sources, stale bases and competin
     requestId: randomUUID(),
     message: "修改看板",
   })
-  await assert.rejects(restore(), { statusCode: 429, code: "VISITOR_BUSY" })
+  await assert.rejects(restore(), { statusCode: 429, code: "PROJECT_BUSY" })
   assert.equal(s.messages.length, 2)
 })
 

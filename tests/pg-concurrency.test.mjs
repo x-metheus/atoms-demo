@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { it } from "node:test"
-import { eq } from "drizzle-orm"
+import { inArray } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { Pool } from "pg"
 import { normalizeDatabaseUrl } from "../src/db/client.server.ts"
@@ -31,7 +31,6 @@ function postgresTest(name, run) {
   it(name, {
     skip: !process.env.DATABASE_URL && "DATABASE_URL is not configured",
   }, async () => {
-    const visitorId = randomUUID()
     const pool = new Pool({
       connectionString: normalizeDatabaseUrl(process.env.DATABASE_URL),
       max: 3,
@@ -41,9 +40,13 @@ function postgresTest(name, run) {
     const repo = createDrizzleRepository(db)
     let clock = Date.now()
     const service = createVersionsService({ repo, now: () => new Date(clock) })
-    const project = async () => (await service.createProject({ visitorId })).id
+    const createdProjectIds = []
+    const project = async () => {
+      const { id } = await service.createProject()
+      createdProjectIds.push(id)
+      return id
+    }
     const request = (projectId) => ({
-      visitorId,
       projectId,
       requestId: randomUUID(),
       baseVersionId: null,
@@ -60,7 +63,6 @@ function postgresTest(name, run) {
     }
     try {
       await run({
-        visitorId,
         repo,
         service,
         project,
@@ -72,9 +74,11 @@ function postgresTest(name, run) {
       })
     } finally {
       try {
-        await db
-          .delete(schema.projects)
-          .where(eq(schema.projects.visitorId, visitorId))
+        if (createdProjectIds.length > 0) {
+          await db
+            .delete(schema.projects)
+            .where(inArray(schema.projects.id, createdProjectIds))
+        }
       } finally {
         await pool.end()
       }
@@ -83,9 +87,10 @@ function postgresTest(name, run) {
 }
 
 postgresTest(
-  "PostgreSQL serializes one visitor across projects and reclaims expired attempts",
+  "PostgreSQL serializes competing turns on a project and reclaims expired attempts",
   async ({ service, project, request, advance }) => {
-    const inputs = (await Promise.all([project(), project()])).map(request)
+    const projectId = await project()
+    const inputs = [request(projectId), request(projectId)]
     const results = await Promise.allSettled(
       inputs.map((input) => service.beginChatTurn(input))
     )
@@ -96,6 +101,9 @@ postgresTest(
     const loser = results.findIndex((result) => result.status === "rejected")
     assert.equal(results[loser].reason.statusCode, 429)
     const winner = inputs[1 - loser]
+    await assert.rejects(service.deleteProject({ projectId }), {
+      code: "PROJECT_BUSY",
+    })
     assert.equal((await service.beginChatTurn(winner)).action, "replay")
     advance(121000)
     assert.equal((await service.beginChatTurn(inputs[loser])).action, "start")
@@ -108,13 +116,13 @@ postgresTest(
 
 postgresTest(
   "PostgreSQL grants one repair and rejects late generation timeouts and concurrent work",
-  async ({ visitorId, repo, service, project, request, stage }) => {
+  async ({ repo, service, project, request, stage }) => {
     const projectId = await project()
     const input = request(projectId)
     const incoming = await stage(input)
     const original = await repo.findAssistantMessage(projectId, input.requestId)
     const claim = () =>
-      service.claimRepairSlot({ visitorId, projectId, incoming, diagnostic })
+      service.claimRepairSlot({ projectId, incoming, diagnostic })
     const claims = await Promise.all([claim(), claim()])
     assert.deepEqual(claims.map(({ action }) => action).sort(), [
       "ignore",
@@ -129,19 +137,19 @@ postgresTest(
     })
     assert.equal(late, null)
     assert.equal((await service.getRequestStatus(input)).status, "repairing")
-    const other = request(await project())
+    const other = request(projectId)
     await assert.rejects(service.beginChatTurn(other), { statusCode: 429 })
   }
 )
 
 postgresTest(
   "PostgreSQL rolls back competing confirmations, cleans stale pending rows and hydrates replay",
-  async ({ visitorId, repo, service, project, request, stage }) => {
+  async ({ repo, service, project, request, stage }) => {
     const projectId = await project()
     const first = await stage(request(projectId))
     const second = await stage(request(projectId))
     const confirm = (ref) =>
-      confirmCandidate({ visitorId, projectId, ref, outcome: "ready" }, repo)
+      confirmCandidate({ projectId, ref, outcome: "ready" }, repo)
     const results = await Promise.all([confirm(first), confirm(second)])
     assert.deepEqual(results.map(({ status }) => status).sort(), [
       "conflict",
@@ -151,7 +159,6 @@ postgresTest(
     assert.equal(results[loser].code, "VERSION_CONFLICT")
     const stale = await service.getRequestStatus({
       projectId,
-      visitorId,
       requestId: [first, second][loser].requestId,
     })
     assert.equal(stale.status, "failed")
@@ -160,8 +167,29 @@ postgresTest(
     const replay = await confirm([first, second][1 - loser])
     assert.equal(replay.idempotent, true)
     assert.deepEqual(replay.files, proposal.files)
-    const detail = await service.getProjectDetail({ visitorId, projectId })
+    const detail = await service.getProjectDetail({ projectId })
     assert.equal(detail.versions.length, 1)
     assert.equal(detail.version.id, replay.versionId)
+  }
+)
+
+postgresTest(
+  "PostgreSQL hides a deleted project and rejects late saves without removing its history",
+  async ({ repo, service, project, request, stage }) => {
+    const projectId = await project()
+    const ref = await stage(request(projectId))
+    const deletes = await Promise.all([
+      service.deleteProject({ projectId }),
+      service.deleteProject({ projectId }),
+    ])
+    assert.deepEqual(deletes.sort(), [false, true])
+    assert.equal(await service.getProjectDetail({ projectId }), null)
+    const { projects } = await service.listProjects()
+    assert.ok(!projects.some(({ id }) => id === projectId))
+    await assert.rejects(
+      service.confirmCandidate({ projectId, ref, outcome: "ready" }),
+      { code: "PROJECT_NOT_FOUND" }
+    )
+    assert.equal((await repo.listMessages(projectId)).length, 2)
   }
 )

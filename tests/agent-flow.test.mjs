@@ -5,7 +5,6 @@ import { it } from "node:test"
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test"
 import { handleChatPost } from "../src/agent/agent.server.ts"
 import { buildAgentContext } from "../src/agent/context.ts"
-import { signVisitorId } from "../src/db/auth.server.ts"
 import {
   confirmCandidate,
   createVersionsService,
@@ -13,10 +12,9 @@ import {
 } from "../src/db/versions.server.ts"
 import { parseAndInstrument } from "../src/preview/instrument.ts"
 
-process.env.VISITOR_COOKIE_SECRET = randomUUID()
 delete process.env.ATOMS_ENABLE_COMPONENTS
 const fixture = readFileSync(
-  new URL("../src/fixtures/board/App.jsx", import.meta.url),
+  new URL("./fixtures/board/App.jsx", import.meta.url),
   "utf8"
 )
 const files = { "App.jsx": fixture, "styles.css": ".btn-primary{color:blue}" }
@@ -94,10 +92,9 @@ function mock(decision, ...outputs) {
 }
 
 // Serial transactions clone state so rejected callbacks leave no partial writes.
-function repository(visitorId, projectId, baseVersionId) {
+function repository(projectId, baseVersionId) {
   const project = {
     id: projectId,
-    visitorId,
     currentVersionId: baseVersionId,
     title: "Board",
     createdAt: new Date(),
@@ -115,10 +112,8 @@ function repository(visitorId, projectId, baseVersionId) {
   let state = { project, messages: [], versions: baseVersionId ? [seed] : [] }
   let queue = Promise.resolve()
   const access = (draft) => ({
-    async findProjectForVisitor(id, visitor) {
-      return draft.project.id === id && draft.project.visitorId === visitor
-        ? draft.project
-        : null
+    async findProject(id) {
+      return draft.project.id === id ? draft.project : null
     },
     async findVersionInProject(id, versionId) {
       return draft.versions.find(
@@ -169,11 +164,11 @@ function repository(visitorId, projectId, baseVersionId) {
     get state() {
       return state
     },
-    withTransaction(fn, visitor) {
+    withTransaction(fn, scope) {
       const job = queue.then(async () => {
         const draft = structuredClone(state)
         const busy =
-          !!visitor &&
+          scope?.projectId === draft.project.id &&
           draft.messages.some(
             ({ status }) => status === "generating" || status === "repairing"
           )
@@ -184,8 +179,7 @@ function repository(visitorId, projectId, baseVersionId) {
       queue = job.catch(() => {})
       return job
     },
-    findProjectForVisitor: (...args) =>
-      access(state).findProjectForVisitor(...args),
+    findProject: (...args) => access(state).findProject(...args),
     findAssistantMessage: (...args) =>
       access(state).lockAssistantMessage(...args),
     findVersionInProject: (...args) =>
@@ -210,11 +204,10 @@ function repository(visitorId, projectId, baseVersionId) {
 }
 
 function setup(model, existing = false, options = {}) {
-  const visitorId = randomUUID()
   const projectId = randomUUID()
   const requestId = randomUUID()
   const baseVersionId = existing ? randomUUID() : null
-  const repo = repository(visitorId, projectId, baseVersionId)
+  const repo = repository(projectId, baseVersionId)
   const service = createVersionsService({ repo })
   const base = {
     projectId,
@@ -222,17 +215,11 @@ function setup(model, existing = false, options = {}) {
     baseVersionId,
     message: existing ? "修改样式" : "生成标题",
   }
-  const cookies = (visitor) =>
-    `atoms_vid=${signVisitorId(visitor, process.env.VISITOR_COOKIE_SECRET)}`
-  const invoke = (
-    operation,
-    body,
-    { cookie = cookies(visitorId), origin = "https://demo.test" } = {}
-  ) =>
+  const invoke = (operation, body, { origin = "https://demo.test" } = {}) =>
     handleChatPost(
       new Request("https://demo.test/api/chat", {
         method: "POST",
-        headers: { cookie, origin, "Content-Type": "application/json" },
+        headers: { origin, "Content-Type": "application/json" },
         body: JSON.stringify(body),
       }),
       operation,
@@ -243,9 +230,8 @@ function setup(model, existing = false, options = {}) {
     invoke("repair", { projectId, ...ref, diagnostic })
   const cancel = () => invoke("cancel", { projectId, requestId })
   const confirm = (ref, outcome = "ready") =>
-    confirmCandidate({ projectId, visitorId, ref, outcome }, repo)
-  const detail = () =>
-    service.getProjectDetail({ projectId, visitorId, requestId })
+    confirmCandidate({ projectId, ref, outcome }, repo)
+  const detail = () => service.getProjectDetail({ projectId, requestId })
   const assistant = () =>
     repo.state.messages.find(
       (m) => m.role === "assistant" && m.requestId === requestId
@@ -254,7 +240,6 @@ function setup(model, existing = false, options = {}) {
     model,
     repo,
     service,
-    visitorId,
     projectId,
     requestId,
     baseVersionId,
@@ -510,7 +495,6 @@ it("T26/T29 stages invalid JSX, repairs once under double submission and commits
   await assert.rejects(
     confirmCandidate(
       {
-        visitorId: s.visitorId,
         projectId: s.projectId,
         ref: second.ref,
         outcome: "ready",
@@ -691,13 +675,9 @@ it("T31 model 429, expired budgets and infrastructure failures never retry", asy
 
 it("T32 generating and pending replays do not rerun inference, expired writes cannot stage", async () => {
   const s = setup(mock(create))
-  const started = await s.service.beginChatTurn({
-    ...s.base,
-    visitorId: s.visitorId,
-  })
+  const started = await s.service.beginChatTurn(s.base)
   const ref = {
     ...s.base,
-    visitorId: s.visitorId,
     attempt: 0,
     expiresAt: started.expiresAt,
   }
@@ -778,7 +758,7 @@ it("HTTP 503 for missing model config creates no turn and does not block existin
     const s = setup(undefined)
     assert.equal((await s.chat()).status, 503)
     assert.equal(s.repo.state.messages.length, 0)
-    await s.service.beginChatTurn({ ...s.base, visitorId: s.visitorId })
+    await s.service.beginChatTurn(s.base)
     assert.equal((await (await s.chat()).json()).kind, "replay")
   } finally {
     if (original === undefined) delete process.env.MODEL_API_KEY
@@ -786,14 +766,13 @@ it("HTTP 503 for missing model config creates no turn and does not block existin
   }
 })
 
-it("HTTP rejects invalid origin, visitor, request fields, disabled components and forged selections before inference", async () => {
+it("HTTP rejects invalid origin, project, request fields, disabled components and forged selections before inference", async () => {
   const s = setup(mock(update), true)
   const selection = button(s.baseVersionId)
   assert.equal(
     (await s.invoke("chat", s.base, { origin: "https://other.test" })).status,
     403
   )
-  assert.equal((await s.invoke("chat", s.base, { cookie: "" })).status, 404)
   assert.equal((await s.chat({ projectId: randomUUID() })).status, 404)
   for (const input of [
     { message: "x".repeat(4001) },

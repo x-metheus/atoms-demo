@@ -198,8 +198,7 @@ type Turn = {
 }
 
 type WorkspaceData = {
-  detail: Omit<ProjectDetailResponse, "visitorScope">
-  visitorScope: string
+  detail: ProjectDetailResponse
   modelConfigured: boolean
 }
 
@@ -221,7 +220,7 @@ function failureMessage(message?: PublicMessage) {
 
 /** One owner for the stream, its preview callbacks, and all follow-up requests. */
 export function createWorkspaceController(
-  { detail, visitorScope, modelConfigured }: WorkspaceData,
+  { detail, modelConfigured }: WorkspaceData,
   promotionRef: { current: PreviewPromotionHandle | null },
   fetcher: typeof fetch = fetch
 ) {
@@ -348,7 +347,6 @@ export function createWorkspaceController(
     const data: ProjectDetailResponse = await response.json()
     signal.throwIfAborted()
     if (
-      data.visitorScope !== visitorScope ||
       data.project?.id !== projectId ||
       !Array.isArray(data.messages) ||
       !Array.isArray(data.versions) ||

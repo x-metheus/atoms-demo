@@ -3,18 +3,7 @@ import { randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, it } from "node:test"
-import {
-  assertSameOrigin,
-  deriveVisitorScope,
-  formatVisitorCookie,
-  getVisitorCookieSecret,
-  isRequestSecure,
-  requireExistingVisitor,
-  resolveVisitor,
-  signVisitorId,
-  VISITOR_COOKIE_NAME,
-  verifyVisitorToken,
-} from "../src/db/auth.server.ts"
+import { assertSameOrigin } from "../src/db/auth.server.ts"
 import {
   DatabaseNotConfiguredError,
   normalizeDatabaseUrl,
@@ -33,8 +22,7 @@ import {
   toPublicMessage,
   VersionsServiceError,
 } from "../src/db/versions.server.ts"
-
-const TEST_SECRET = "test-visitor-cookie-secret-0123456789abcdef"
+import { GENERATED_BOARD } from "./fixtures/generated-board.ts"
 
 const SAMPLE_APP_JSX = `function Header() {
   return <h1>Task Board</h1>
@@ -51,17 +39,6 @@ function App() {
 `
 
 const SAMPLE_STYLES_CSS = `.app { padding: 24px; font-family: sans-serif; }\n.cta { border-radius: 8px; }\n`
-
-const SAMPLE_SEED = {
-  id: "board",
-  title: "项目任务看板（预置示例）",
-  summary: "预置三栏任务看板示例。",
-  prompt: "创建三栏任务看板。",
-  files: {
-    "App.jsx": SAMPLE_APP_JSX,
-    "styles.css": SAMPLE_STYLES_CSS,
-  },
-}
 
 /**
  * Transactional in-memory VersionsRepository with rollback semantics and
@@ -96,11 +73,17 @@ function createInMemoryRepository() {
 
   function makeTx(draft) {
     return {
+      async softDeleteProject(projectId) {
+        const row = draft.projects.get(projectId)
+        if (!row || row.deletedAt) return false
+        row.deletedAt = nextDate()
+        return true
+      },
+
       async insertProject(input) {
         const now = nextDate()
         const row = {
           id: randomUUID(),
-          visitorId: input.visitorId,
           title: input.title,
           currentVersionId: input.currentVersionId,
           createdAt: now,
@@ -110,29 +93,16 @@ function createInMemoryRepository() {
         return structuredClone(row)
       },
 
-      async findProjectForVisitor(projectId, visitorId) {
+      async findProject(projectId) {
         const row = draft.projects.get(projectId)
-        if (!row || row.visitorId !== visitorId) {
-          return null
-        }
-        return structuredClone(row)
-      },
-
-      async setProjectCurrentVersion(projectId, versionId) {
-        const row = draft.projects.get(projectId)
-        if (!row) {
-          throw new Error("Project not found")
-        }
-        row.currentVersionId = versionId
-        row.updatedAt = nextDate()
-        return structuredClone(row)
+        return row && !row.deletedAt ? structuredClone(row) : null
       },
 
       async conditionalUpdateCurrentVersion(input) {
         const row = draft.projects.get(input.projectId)
         if (
           !row ||
-          row.visitorId !== input.visitorId ||
+          row.deletedAt ||
           row.currentVersionId !== input.expectedCurrentVersionId
         ) {
           return false
@@ -284,7 +254,7 @@ function createInMemoryRepository() {
 
     async listProjects(input) {
       let rows = Array.from(state.projects.values()).filter(
-        (p) => p.visitorId === input.visitorId
+        (row) => !row.deletedAt
       )
       rows.sort((a, b) => {
         const diff = b.updatedAt.getTime() - a.updatedAt.getTime()
@@ -303,12 +273,9 @@ function createInMemoryRepository() {
       return rows.slice(0, input.limit).map((r) => structuredClone(r))
     },
 
-    async findProjectForVisitor(projectId, visitorId) {
+    async findProject(projectId) {
       const row = state.projects.get(projectId)
-      if (!row || row.visitorId !== visitorId) {
-        return null
-      }
-      return structuredClone(row)
+      return row && !row.deletedAt ? structuredClone(row) : null
     },
 
     async listVersionSummaries(projectId) {
@@ -371,140 +338,6 @@ function createInMemoryRepository() {
 
   return repo
 }
-
-describe("auth.server: signed visitor cookie & scope", () => {
-  it("mints, verifies, and rejects tampered/malformed/wrong-secret tokens", () => {
-    const visitorId = randomUUID()
-    const token = signVisitorId(visitorId, TEST_SECRET)
-
-    assert.equal(verifyVisitorToken(token, TEST_SECRET), visitorId)
-    assert.equal(verifyVisitorToken(token, "different-secret"), null)
-    assert.equal(verifyVisitorToken("", TEST_SECRET), null)
-    assert.equal(verifyVisitorToken(visitorId, TEST_SECRET), null)
-    assert.equal(verifyVisitorToken(`${token}.extra`, TEST_SECRET), null)
-    assert.equal(
-      verifyVisitorToken(`not-a-uuid.${token.split(".")[1]}`, TEST_SECRET),
-      null
-    )
-
-    // Flip one character in signature
-    const [idPart, sigPart] = token.split(".")
-    const tamperedSig = (sigPart[0] === "A" ? "B" : "A") + sigPart.slice(1)
-    assert.equal(
-      verifyVisitorToken(`${idPart}.${tamperedSig}`, TEST_SECRET),
-      null
-    )
-
-    // Tamper visitorId while keeping old signature
-    assert.equal(
-      verifyVisitorToken(`${randomUUID()}.${sigPart}`, TEST_SECRET),
-      null
-    )
-  })
-
-  it("derives deterministic non-secret 16-hex visitorScope", () => {
-    const vid1 = randomUUID()
-    const vid2 = randomUUID()
-    const scope1a = deriveVisitorScope(vid1, TEST_SECRET)
-    const scope1b = deriveVisitorScope(vid1, TEST_SECRET)
-    const scope2 = deriveVisitorScope(vid2, TEST_SECRET)
-    const scopeOtherSecret = deriveVisitorScope(vid1, "other-secret")
-
-    assert.equal(scope1a, scope1b)
-    assert.match(scope1a, /^[0-9a-f]{16}$/)
-    assert.notEqual(scope1a, scope2)
-    assert.notEqual(scope1a, scopeOtherSecret)
-    assert.notEqual(scope1a, vid1)
-  })
-
-  it("formats HttpOnly SameSite=Lax cookies and detects secure requests", () => {
-    const token = signVisitorId(randomUUID(), TEST_SECRET)
-    const insecureCookie = formatVisitorCookie(token, false)
-    assert.equal(
-      insecureCookie,
-      `${VISITOR_COOKIE_NAME}=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=15552000`
-    )
-    assert.ok(!insecureCookie.includes("Secure"))
-
-    const secureCookie = formatVisitorCookie(token, true)
-    assert.ok(secureCookie.endsWith("; Secure"))
-
-    assert.equal(
-      isRequestSecure(new Request("http://localhost:3000/api/projects")),
-      false
-    )
-    assert.equal(
-      isRequestSecure(new Request("https://atoms.example.com/api/projects")),
-      true
-    )
-    assert.equal(
-      isRequestSecure(
-        new Request("http://127.0.0.1:3000/api/projects", {
-          headers: { "x-forwarded-proto": "https, http" },
-        })
-      ),
-      true
-    )
-  })
-
-  it("resolves existing vs new visitors cleanly", () => {
-    const firstReq = new Request("http://localhost:3000/api/projects")
-    const first = resolveVisitor(firstReq, { secret: TEST_SECRET })
-    assert.equal(first.isNew, true)
-    assert.ok(first.setCookieHeader?.startsWith(`${VISITOR_COOKIE_NAME}=`))
-    assert.equal(
-      requireExistingVisitor(firstReq, { secret: TEST_SECRET }),
-      null
-    )
-
-    const cookiePair = first.setCookieHeader.split(";")[0]
-    const secondReq = new Request("http://localhost:3000/api/projects", {
-      headers: { cookie: cookiePair },
-    })
-    const second = resolveVisitor(secondReq, { secret: TEST_SECRET })
-    assert.equal(second.isNew, false)
-    assert.equal(second.visitorId, first.visitorId)
-    assert.equal(second.visitorScope, first.visitorScope)
-    assert.equal(second.setCookieHeader, undefined)
-
-    const existing = requireExistingVisitor(secondReq, { secret: TEST_SECRET })
-    assert.deepEqual(existing, {
-      visitorId: first.visitorId,
-      visitorScope: first.visitorScope,
-    })
-
-    // Tampered cookie mints a brand-new visitor
-    const tamperedReq = new Request("http://localhost:3000/api/projects", {
-      headers: { cookie: `${VISITOR_COOKIE_NAME}=bad.token` },
-    })
-    const replaced = resolveVisitor(tamperedReq, { secret: TEST_SECRET })
-    assert.equal(replaced.isNew, true)
-    assert.notEqual(replaced.visitorId, first.visitorId)
-  })
-
-  it("requires VISITOR_COOKIE_SECRET in production/VERCEL environments", () => {
-    const prevSecret = process.env.VISITOR_COOKIE_SECRET
-    const prevNodeEnv = process.env.NODE_ENV
-    const prevVercel = process.env.VERCEL
-    try {
-      delete process.env.VISITOR_COOKIE_SECRET
-      process.env.NODE_ENV = "production"
-      delete process.env.VERCEL
-      assert.throws(() => getVisitorCookieSecret(), /VISITOR_COOKIE_SECRET/)
-
-      process.env.NODE_ENV = "development"
-      process.env.VERCEL = "1"
-      assert.throws(() => getVisitorCookieSecret(), /VISITOR_COOKIE_SECRET/)
-    } finally {
-      if (prevSecret === undefined) delete process.env.VISITOR_COOKIE_SECRET
-      else process.env.VISITOR_COOKIE_SECRET = prevSecret
-      if (prevNodeEnv === undefined) delete process.env.NODE_ENV
-      else process.env.NODE_ENV = prevNodeEnv
-      if (prevVercel === undefined) delete process.env.VERCEL
-      else process.env.VERCEL = prevVercel
-    }
-  })
-})
 
 describe("auth.server: assertSameOrigin", () => {
   it("allows safe methods without Origin or Referer", () => {
@@ -986,10 +819,6 @@ describe("versions.server: pure helpers", () => {
     assert.equal(createProjectBodySchema.safeParse({}).success, true)
     assert.equal(
       createProjectBodySchema.safeParse({ seedId: "board" }).success,
-      true
-    )
-    assert.equal(
-      createProjectBodySchema.safeParse({ seedId: "other" }).success,
       false
     )
     assert.equal(
@@ -1010,74 +839,87 @@ describe("versions.server: pure helpers", () => {
 describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)", () => {
   function setupService(nowFn) {
     const repo = createInMemoryRepository()
-    const service = createVersionsService({
-      repo,
-      getSeed: (seedId) => (seedId === "board" ? SAMPLE_SEED : null),
-      now: nowFn,
-    })
-    return { repo, service }
+    const service = createVersionsService({ repo, now: nowFn })
+    async function createSavedProject(files = GENERATED_BOARD.files) {
+      const { id: projectId } = await service.createProject({
+        title: GENERATED_BOARD.title,
+      })
+      const requestId = randomUUID()
+      const { id: versionId } = repo.seedVersion({
+        projectId,
+        requestId,
+        files,
+        summary: GENERATED_BOARD.summary,
+      })
+      repo.setProjectVersionDirect(projectId, versionId)
+      const saved = { projectId, requestId, versionId, status: "saved" }
+      repo.seedMessage({
+        ...saved,
+        role: "user",
+        parts: {
+          publicParts: [{ type: "text", text: GENERATED_BOARD.prompt }],
+        },
+      })
+      repo.seedMessage({
+        ...saved,
+        role: "assistant",
+        parts: {
+          publicParts: GENERATED_BOARD.assistantParts,
+          execution: {
+            baseVersionId: null,
+            origin: "generate",
+            attempt: 0,
+            toolNames: ["writeApp"],
+          },
+        },
+      })
+      return (await service.getProjectDetail({ projectId })).project
+    }
+    return { repo, service, createSavedProject }
   }
 
-  it("creates blank and seeded projects, lists with pagination, and enforces visitor isolation", async () => {
-    const { service } = setupService()
-    const visitorA = randomUUID()
-    const visitorB = randomUUID()
+  it("lists only created projects, paginates, and leaves the list empty after deletion", async () => {
+    const { service, createSavedProject } = setupService()
+    const empty = { projects: [], nextCursor: null }
+    assert.deepEqual(await service.listProjects(), empty)
+    const saved = await createSavedProject()
+    assert.equal(saved.title, GENERATED_BOARD.title)
+    assert.ok(saved.currentVersionId)
 
     const blank = await service.createProject({
-      visitorId: visitorA,
       title: "  Blank Workspace  ",
     })
     assert.equal(blank.title, "Blank Workspace")
     assert.equal(blank.currentVersionId, null)
 
-    const seeded = await service.createProject({
-      visitorId: visitorA,
-      seedId: "board",
-    })
-    assert.equal(seeded.title, SAMPLE_SEED.title)
-    assert.ok(seeded.currentVersionId)
-
-    await assert.rejects(
-      () => service.createProject({ visitorId: visitorA, seedId: "unknown" }),
-      (err) =>
-        err instanceof VersionsServiceError &&
-        err.statusCode === 400 &&
-        err.code === "INVALID_SEED_ID"
-    )
-
-    // Visitor A sees 2 projects newest first with cursor pagination
-    const page1 = await service.listProjects({ visitorId: visitorA, limit: 1 })
+    // Lists all 2 projects newest first with cursor pagination
+    const page1 = await service.listProjects({ limit: 1 })
     assert.equal(page1.projects.length, 1)
-    assert.equal(page1.projects[0].id, seeded.id)
+    assert.equal(page1.projects[0].id, blank.id)
     assert.ok(page1.nextCursor)
 
     const page2 = await service.listProjects({
-      visitorId: visitorA,
       limit: 1,
       cursor: page1.nextCursor,
     })
     assert.equal(page2.projects.length, 1)
-    assert.equal(page2.projects[0].id, blank.id)
+    assert.equal(page2.projects[0].id, saved.id)
     assert.equal(page2.nextCursor, null)
 
-    // Visitor B cannot see Visitor A's projects
-    const listB = await service.listProjects({ visitorId: visitorB })
-    assert.equal(listB.projects.length, 0)
+    // Unknown project returns null
     assert.equal(
       await service.getProjectDetail({
-        visitorId: visitorB,
-        projectId: seeded.id,
+        projectId: randomUUID(),
       }),
       null
     )
 
     // Detail returns clean version files, strips files from version summaries, strips execution from messages
     const detail = await service.getProjectDetail({
-      visitorId: visitorA,
-      projectId: seeded.id,
+      projectId: saved.id,
     })
     assert.ok(detail)
-    assert.deepEqual(detail.version?.files, SAMPLE_SEED.files)
+    assert.deepEqual(detail.version?.files, GENERATED_BOARD.files)
     assert.equal(detail.versions.length, 1)
     assert.equal("files" in detail.versions[0], false)
     assert.equal(detail.messages.length, 2)
@@ -1089,22 +931,26 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     await assert.rejects(
       () =>
         service.getProjectDetail({
-          visitorId: visitorA,
           projectId: blank.id,
-          versionId: seeded.currentVersionId,
+          versionId: saved.currentVersionId,
         }),
       (err) =>
         err instanceof VersionsServiceError &&
         err.statusCode === 404 &&
         err.code === "VERSION_NOT_FOUND"
     )
+
+    assert.equal(await service.deleteProject({ projectId: saved.id }), true)
+    assert.equal(await service.getProjectDetail({ projectId: saved.id }), null)
+    assert.equal(await service.deleteProject({ projectId: saved.id }), false)
+    assert.deepEqual((await service.listProjects()).projects, [blank])
+    assert.equal(await service.deleteProject({ projectId: blank.id }), true)
+    assert.deepEqual(await service.listProjects(), empty)
   })
 
   it("handles blank project first-version commit (baseVersionId: null) and concurrent first-version conflict", async () => {
     const { repo, service } = setupService()
-    const visitor = randomUUID()
     const blank = await service.createProject({
-      visitorId: visitor,
       title: "First App",
     })
     assert.equal(blank.currentVersionId, null)
@@ -1146,7 +992,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Pending requestStatus exposes staged proposal while messages[] strips execution
     const pendingDetail = await service.getProjectDetail({
-      visitorId: visitor,
       projectId: blank.id,
       requestId: req1,
     })
@@ -1156,7 +1001,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     const [res1, res2] = await Promise.all([
       service.confirmCandidate({
-        visitorId: visitor,
         projectId: blank.id,
         ref: {
           requestId: req1,
@@ -1167,7 +1011,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         outcome: "ready",
       }),
       service.confirmCandidate({
-        visitorId: visitor,
         projectId: blank.id,
         ref: {
           requestId: req2,
@@ -1186,14 +1029,11 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     assert.equal(repo._state.versions.size, 1)
   })
 
-  it("handles confirmCandidate: happy commit, idempotent replay, concurrent replay, 409 conflict rollback, stale ref, failed outcome, cross-visitor 404", async () => {
-    const { repo, service } = setupService()
-    const visitorA = randomUUID()
-    const visitorB = randomUUID()
-
-    const project = await service.createProject({
-      visitorId: visitorA,
-      seedId: "board",
+  it("handles confirmCandidate: happy commit, idempotent replay, concurrent replay, 409 conflict rollback, stale ref, failed outcome, missing project 404", async () => {
+    const { repo, service, createSavedProject } = setupService()
+    const project = await createSavedProject({
+      "App.jsx": SAMPLE_APP_JSX,
+      "styles.css": SAMPLE_STYLES_CSS,
     })
     const v1 = project.currentVersionId
     assert.ok(v1)
@@ -1239,12 +1079,11 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
       },
     })
 
-    // Cross-visitor confirm -> 404
+    // Missing project confirm -> 404
     await assert.rejects(
       () =>
         service.confirmCandidate({
-          visitorId: visitorB,
-          projectId: project.id,
+          projectId: randomUUID(),
           ref: {
             requestId: req1,
             baseVersionId: v1,
@@ -1258,7 +1097,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Stale candidateId -> 409 conflict
     const stale = await service.confirmCandidate({
-      visitorId: visitorA,
       projectId: project.id,
       ref: {
         requestId: req1,
@@ -1276,7 +1114,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     // Concurrent duplicate confirmCandidate calls: one commits, one replays idempotently
     const [rA, rB] = await Promise.all([
       service.confirmCandidate({
-        visitorId: visitorA,
         projectId: project.id,
         ref: {
           requestId: req1,
@@ -1287,7 +1124,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         outcome: "ready",
       }),
       service.confirmCandidate({
-        visitorId: visitorA,
         projectId: project.id,
         ref: {
           requestId: req1,
@@ -1314,7 +1150,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Explicit sequential idempotent replay still returns idempotent: true
     const replay = await service.confirmCandidate({
-      visitorId: visitorA,
       projectId: project.id,
       ref: {
         requestId: req1,
@@ -1359,7 +1194,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     const versionCountBefore = repo._state.versions.size
     const conflictRes = await service.confirmCandidate({
-      visitorId: visitorA,
       projectId: project.id,
       ref: {
         requestId: reqStaleBase,
@@ -1408,7 +1242,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     })
 
     const failRes = await service.confirmCandidate({
-      visitorId: visitorA,
       projectId: project.id,
       ref: {
         requestId: reqFail,
@@ -1430,14 +1263,8 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
   it("handles claimRepairSlot: atomic claim, double-claim rejection, stop reasons, and timeout recovery", async () => {
     let fakeNow = new Date("2026-01-02T00:00:00.000Z")
-    const { repo, service } = setupService(() => fakeNow)
-    const visitorA = randomUUID()
-    const visitorB = randomUUID()
-
-    const project = await service.createProject({
-      visitorId: visitorA,
-      seedId: "board",
-    })
+    const { repo, service, createSavedProject } = setupService(() => fakeNow)
+    const project = await createSavedProject()
     const v1 = project.currentVersionId
 
     const reqId = randomUUID()
@@ -1476,12 +1303,11 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
       message: "ReferenceError: foo is not defined",
     }
 
-    // Cross-visitor claim -> 404
+    // Missing project claim -> 404
     await assert.rejects(
       () =>
         service.claimRepairSlot({
-          visitorId: visitorB,
-          projectId: project.id,
+          projectId: randomUUID(),
           incoming: {
             requestId: reqId,
             baseVersionId: v1,
@@ -1498,7 +1324,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     // Concurrent double repair claim: exactly one wins "repair", second gets "ignore"
     const [claim1, claim2] = await Promise.all([
       service.claimRepairSlot({
-        visitorId: visitorA,
         projectId: project.id,
         incoming: {
           requestId: reqId,
@@ -1512,7 +1337,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         ttlMs: 30_000,
       }),
       service.claimRepairSlot({
-        visitorId: visitorA,
         projectId: project.id,
         incoming: {
           requestId: reqId,
@@ -1545,7 +1369,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     // Advance clock past expiresAt -> getProjectDetail(?requestId=...) marks it failed with EXECUTION_TIMEOUT
     fakeNow = new Date("2026-01-02T00:01:00.000Z")
     const detail = await service.getProjectDetail({
-      visitorId: visitorA,
       projectId: project.id,
       requestId: reqId,
     })
@@ -1580,7 +1403,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
       },
     })
     const stopRes = await service.claimRepairSlot({
-      visitorId: visitorA,
       projectId: project.id,
       incoming: {
         requestId: restoreReqId,
@@ -1631,7 +1453,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     repo.setProjectVersionDirect(project.id, newerVersion.id)
 
     const staleRepair = await service.claimRepairSlot({
-      visitorId: visitorA,
       projectId: project.id,
       incoming: {
         requestId: staleReqId,
@@ -1649,14 +1470,8 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
   })
 
   it("handles cancelRequest: cancels inflight/pending and never rolls back saved versions", async () => {
-    const { repo, service } = setupService()
-    const visitorA = randomUUID()
-    const visitorB = randomUUID()
-
-    const project = await service.createProject({
-      visitorId: visitorA,
-      seedId: "board",
-    })
+    const { repo, service, createSavedProject } = setupService()
+    const project = await createSavedProject()
     const v1 = project.currentVersionId
 
     // Cancel pending -> transitions to cancelled and prunes proposal
@@ -1687,7 +1502,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     })
 
     const cancelPending = await service.cancelRequest({
-      visitorId: visitorA,
       projectId: project.id,
       requestId: pendingReq,
     })
@@ -1698,7 +1512,6 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Cancel already-saved request -> keeps saved status and versionId untouched!
     const detail = await service.getProjectDetail({
-      visitorId: visitorA,
       projectId: project.id,
     })
     const savedAssistantMsg = detail.messages.find(
@@ -1707,19 +1520,17 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     assert.ok(savedAssistantMsg)
 
     const cancelSaved = await service.cancelRequest({
-      visitorId: visitorA,
       projectId: project.id,
       requestId: savedAssistantMsg.requestId,
     })
     assert.deepEqual(cancelSaved, { status: "saved", versionId: v1 })
     assert.equal(repo._state.projects.get(project.id).currentVersionId, v1)
 
-    // Cross-visitor cancel -> 404
+    // Missing project cancel -> 404
     await assert.rejects(
       () =>
         service.cancelRequest({
-          visitorId: visitorB,
-          projectId: project.id,
+          projectId: randomUUID(),
           requestId: savedAssistantMsg.requestId,
         }),
       (err) => err instanceof VersionsServiceError && err.statusCode === 404
@@ -1731,32 +1542,51 @@ describe("drizzle migration SQL verification", () => {
   it("contains all required tables, foreign keys, unique indexes, and partial unique index", () => {
     const drizzleDir = resolve(process.cwd(), "drizzle")
     const entries = readdirSync(drizzleDir)
-    const migrationFile = entries.find(
+    const initialMigration = entries.find(
       (name) => name.startsWith("0000_") && name.endsWith(".sql")
     )
-    assert.ok(migrationFile, "Expected drizzle/0000_*.sql migration file")
+    const dropVisitorMigration = entries.find(
+      (name) => name.startsWith("0001_") && name.endsWith(".sql")
+    )
+    assert.ok(initialMigration, "Expected drizzle/0000_*.sql migration file")
+    assert.ok(
+      dropVisitorMigration,
+      "Expected drizzle/0001_*.sql migration file"
+    )
 
-    const sql = readFileSync(resolve(drizzleDir, migrationFile), "utf8")
+    const sql0 = readFileSync(resolve(drizzleDir, initialMigration), "utf8")
+    const sql1 = readFileSync(resolve(drizzleDir, dropVisitorMigration), "utf8")
     const journal = JSON.parse(
       readFileSync(resolve(drizzleDir, "meta", "_journal.json"), "utf8")
     )
-    assert.equal(journal.entries.length, 1)
-
-    assert.match(sql, /CREATE TABLE "projects"/)
-    assert.match(sql, /CREATE TABLE "versions"/)
-    assert.match(sql, /CREATE TABLE "messages"/)
-
-    assert.match(sql, /"projects_visitor_updated_idx"/)
-    assert.match(sql, /"versions_project_request_uidx"/)
-    assert.match(sql, /"versions_project_created_idx"/)
-    assert.match(sql, /"messages_project_request_role_uidx"/)
+    const softDelete = journal.entries.find(({ idx }) => idx === 2)
+    assert.ok(softDelete)
+    const sql2 = readFileSync(
+      resolve(drizzleDir, `${softDelete.tag}.sql`),
+      "utf8"
+    )
     assert.match(
-      sql,
+      sql2,
+      /ALTER TABLE "projects" ADD COLUMN "deleted_at" timestamp with time zone/
+    )
+
+    assert.match(sql0, /CREATE TABLE "projects"/)
+    assert.match(sql0, /CREATE TABLE "versions"/)
+    assert.match(sql0, /CREATE TABLE "messages"/)
+
+    assert.match(sql0, /"versions_project_request_uidx"/)
+    assert.match(sql0, /"versions_project_created_idx"/)
+    assert.match(sql0, /"messages_project_request_role_uidx"/)
+    assert.match(
+      sql0,
       /CREATE UNIQUE INDEX "messages_one_inflight_per_project_uidx" ON "messages" USING btree \("project_id"\) WHERE role = 'assistant' AND status IN \('generating', 'repairing'\)/
     )
 
-    assert.match(sql, /ON DELETE cascade/)
-    assert.match(sql, /ON DELETE set null/)
+    assert.match(sql0, /ON DELETE cascade/)
+    assert.match(sql0, /ON DELETE set null/)
+
+    assert.match(sql1, /DROP COLUMN "visitor_id"/)
+    assert.match(sql1, /"projects_updated_idx"/)
   })
 
   it("mapErrorToResponse maps domain and DB connectivity errors without leaking secrets", async () => {

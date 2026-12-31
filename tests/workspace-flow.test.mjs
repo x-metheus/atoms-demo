@@ -58,7 +58,6 @@ function assistant(status, id = requestId) {
 function detail(status, candidate = ref) {
   const currentVersionId = status === "saved" ? versionId : baseVersionId
   return {
-    visitorScope: "scope",
     project: { id: projectId, currentVersionId },
     version: {
       id: currentVersionId,
@@ -119,7 +118,7 @@ function setup(responses, initial = detail(), modelConfigured = true) {
     },
   }
   const workspace = createWorkspaceController(
-    { visitorScope: "scope", detail: initial, modelConfigured },
+    { detail: initial, modelConfigured },
     { current: preview },
     async (path, { body, signal, method }) => {
       const request = { path, body: body && JSON.parse(body), signal, method }
@@ -654,7 +653,7 @@ test("a replay without an assistant can repair and a definitive failed receipt i
 test("retry generation preserves the message, selection and read-only mode but starts a new request", async () => {
   const { workspace, snapshot, requests } = setup([
     Response.json(
-      { error: { code: "VISITOR_BUSY", message: "请稍后重试" } },
+      { error: { code: "PROJECT_BUSY", message: "请稍后重试" } },
       { status: 429 }
     ),
     new TypeError("offline"),

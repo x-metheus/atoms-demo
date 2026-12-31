@@ -35,11 +35,11 @@ import {
 } from "../src/preview/instrument.ts"
 
 const BOARD_APP_JSX = readFileSync(
-  resolve(process.cwd(), "src/fixtures/board/App.jsx"),
+  resolve(process.cwd(), "tests/fixtures/board/App.jsx"),
   "utf8"
 )
 const BOARD_STYLES_CSS = readFileSync(
-  resolve(process.cwd(), "src/fixtures/board/styles.css"),
+  resolve(process.cwd(), "tests/fixtures/board/styles.css"),
   "utf8"
 )
 
