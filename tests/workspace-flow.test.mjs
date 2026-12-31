@@ -101,7 +101,7 @@ function restoreResponse({ requestId }) {
   })
 }
 
-function setup(responses, initial = detail(), modelConfigured = true) {
+function setup(responses, initial = detail(), modelConfigured = true, options) {
   const requests = []
   const promoted = []
   const discarded = []
@@ -126,7 +126,8 @@ function setup(responses, initial = detail(), modelConfigured = true) {
       const response = responses.shift()
       if (response instanceof Error) throw response
       return typeof response === "function" ? response(request.body) : response
-    }
+    },
+    options
   )
   return {
     workspace,
@@ -463,6 +464,30 @@ test("a restore conflict refreshes the project and clears old targets without st
   assert.equal(snapshot().activeRequestId, null)
   assert.match(snapshot().errorBanner, /刷新/)
   assert.deepEqual(promoted, [])
+})
+
+test("401 during chat, project recovery or saving prompts sign-in without retrying a save", async (t) => {
+  for (const path of ["/api/chat", requestUrl, versionsUrl]) {
+    const onUnauthorized = t.mock.fn()
+    const unauthorized = Response.json(
+      { error: { code: "UNAUTHORIZED" } },
+      { status: 401 }
+    )
+    const saving = path === versionsUrl
+    const { workspace, snapshot, paths } = setup(
+      saving ? [stream(proposed()), unauthorized] : [unauthorized],
+      path === requestUrl ? detail("pending") : detail(),
+      true,
+      { onUnauthorized }
+    )
+    await workspace.start(handoff)
+    if (saving) await workspace.candidateReady(ref, files)
+    assert.equal(onUnauthorized.mock.callCount(), 1)
+    assert.equal(snapshot().errorBanner, "登录状态已过期，请重新登录。")
+    assert.equal(snapshot().pendingSave, null)
+    await workspace.retrySave()
+    assert.deepEqual(paths(), saving ? ["/api/chat", versionsUrl] : [path])
+  }
 })
 
 test("a lost receipt queries the original request and loads a committed version without a second confirmation", async () => {

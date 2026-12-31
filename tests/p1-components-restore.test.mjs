@@ -2,10 +2,11 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import { it } from "node:test"
 import { convertArrayToReadableStream, MockLanguageModelV4 } from "ai/test"
-import { eq } from "drizzle-orm"
+import { inArray } from "drizzle-orm"
 import { handleChatPost } from "../src/agent/agent.server.ts"
+import { getAuth } from "../src/db/auth.server.ts"
 import { getDb, getPool } from "../src/db/client.server.ts"
-import { projects } from "../src/db/schema.ts"
+import { user } from "../src/db/schema.ts"
 import {
   computeVersionDiffSummary,
   confirmVersionBodySchema,
@@ -23,6 +24,7 @@ import { Route as restoreRoute } from "../src/routes/api/projects.$id.restore.ts
 
 delete process.env.ATOMS_ENABLE_COMPONENTS
 
+const USER_A = "user-a"
 const header = "function BoardPage(\r\n  { tasks, onOpen }\r\n) "
 const cards =
   "tasks.map(task => <TaskCard key={task.id} task={task} onOpen={onOpen} />)"
@@ -131,10 +133,11 @@ function snapshot(projectId, source) {
 }
 
 function setup(...outputs) {
-  const owner = { projectId: randomUUID() }
+  const owner = { userId: USER_A, projectId: randomUUID() }
   const current = snapshot(owner.projectId, files)
   const project = {
     id: owner.projectId,
+    userId: owner.userId,
     currentVersionId: current.id,
   }
   const versions = [current]
@@ -146,7 +149,8 @@ function setup(...outputs) {
     return parent
   }
   const tx = {
-    findProject: (id) => (id === project.id ? project : null),
+    findProject: (id, uid) =>
+      id === project.id && uid === project.userId ? project : null,
     findVersionInProject: (id, versionId) =>
       versions.find((v) => v.projectId === id && v.id === versionId) ?? null,
     lockAssistantMessage: (id, requestId) =>
@@ -174,10 +178,17 @@ function setup(...outputs) {
       return row
     },
     conditionalUpdateCurrentVersion({
+      projectId,
+      userId,
       expectedCurrentVersionId,
       nextVersionId,
     }) {
-      if (project.currentVersionId !== expectedCurrentVersionId) return false
+      if (
+        projectId !== project.id ||
+        userId !== project.userId ||
+        project.currentVersionId !== expectedCurrentVersionId
+      )
+        return false
       project.currentVersionId = nextVersionId
       return true
     },
@@ -211,7 +222,14 @@ function setup(...outputs) {
         body: JSON.stringify(payload),
       }),
       operation,
-      { model, service }
+      {
+        model,
+        service,
+        resolveSession: async () => ({
+          ok: true,
+          user: { id: USER_A, email: "a@test.local", name: "User A" },
+        }),
+      }
     )
   const chat = (input) =>
     post("chat", { ...request, message: "给看板添加标题搜索", ...input })
@@ -278,7 +296,7 @@ async function stream(response) {
   }
 }
 
-function restorePost(projectId, payload, origin = "https://demo.test") {
+function restorePost(projectId, payload, origin = "https://demo.test", cookie) {
   return restoreRoute.options.server.handlers.POST({
     params: { id: projectId },
     request: new Request(
@@ -287,6 +305,7 @@ function restorePost(projectId, payload, origin = "https://demo.test") {
         method: "POST",
         headers: {
           origin,
+          ...(cookie && { cookie }),
           "Content-Type": "application/json",
         },
         body: typeof payload === "string" ? payload : JSON.stringify(payload),
@@ -295,7 +314,7 @@ function restorePost(projectId, payload, origin = "https://demo.test") {
   })
 }
 
-it("T16 restore POST requires same-origin, valid project and bounded strict JSON", async () => {
+it("T16 restore POST rejects cross-origin requests before authentication", async () => {
   const project = randomUUID()
   const request = {
     requestId: randomUUID(),
@@ -306,27 +325,35 @@ it("T16 restore POST requires same-origin, valid project and bounded strict JSON
     (await restorePost(project, request, "https://other.test")).status,
     403
   )
-  assert.equal((await restorePost("bad", request)).status, 400)
-  for (const [payload, code] of [
-    ["{", "INVALID_JSON"],
-    [" ".repeat(5000), "REQUEST_TOO_LARGE"],
-    [{ ...request, files }, "INVALID_REQUEST_BODY"],
-  ]) {
-    const response = await restorePost(project, payload)
-    assert.equal(response.status, 400)
-    assert.equal((await response.json()).error.code, code)
-  }
 })
 
 it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed snapshot", {
-  skip: !process.env.DATABASE_URL && "DATABASE_URL is not configured",
+  skip:
+    (!process.env.DATABASE_URL || !process.env.BETTER_AUTH_SECRET?.trim()) &&
+    "DATABASE_URL and BETTER_AUTH_SECRET are required",
 }, async () => {
   const service = getDefaultService()
-  let createdProjectId = null
+  const emails = []
+  async function signUp(name) {
+    const email = `restore-${randomUUID()}@test.local`
+    emails.push(email)
+    const response = await getAuth().api.signUpEmail({
+      body: { email, password: randomUUID(), name },
+      asResponse: true,
+    })
+    assert.ok(response.ok, `Sign-up failed with HTTP ${response.status}`)
+    const cookie = response.headers
+      .getSetCookie()
+      .map((value) => value.split(";", 1)[0])
+      .join("; ")
+    assert.ok(cookie)
+    return { userId: (await response.json()).user.id, cookie }
+  }
   try {
-    const { id: projectId } = await service.createProject()
-    createdProjectId = projectId
-    const owner = { projectId }
+    const { userId, cookie } = await signUp("Restore Owner")
+    const other = await signUp("Other User")
+    const { id: projectId } = await service.createProject({ userId })
+    const owner = { userId, projectId }
     const save = async (baseVersionId, source) => {
       const turn = {
         ...owner,
@@ -346,7 +373,28 @@ it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed 
     const sourceVersionId = await save(null, olderFiles)
     const baseVersionId = await save(sourceVersionId, files)
     const request = { sourceVersionId, baseVersionId, requestId: randomUUID() }
-    const restore = () => restorePost(projectId, request)
+    const unauthorized = await restorePost(projectId, request)
+    assert.equal(unauthorized.status, 401)
+    assert.equal((await unauthorized.json()).error.code, "UNAUTHORIZED")
+    for (const [id, payload, code] of [
+      ["bad", request, "INVALID_PROJECT_ID"],
+      [projectId, "{", "INVALID_JSON"],
+      [projectId, " ".repeat(5000), "REQUEST_TOO_LARGE"],
+      [projectId, { ...request, files }, "INVALID_REQUEST_BODY"],
+    ]) {
+      const response = await restorePost(id, payload, undefined, cookie)
+      assert.equal(response.status, 400)
+      assert.equal((await response.json()).error.code, code)
+    }
+    const forbidden = await restorePost(
+      projectId,
+      request,
+      undefined,
+      other.cookie
+    )
+    assert.equal(forbidden.status, 404)
+    assert.equal((await forbidden.json()).error.code, "PROJECT_NOT_FOUND")
+    const restore = () => restorePost(projectId, request, undefined, cookie)
     const [first, replay] = await Promise.all([restore(), restore()])
     assert.equal(first.status, 200)
     assert.equal(replay.status, 200)
@@ -366,9 +414,7 @@ it("T16 PostgreSQL serializes duplicate restore POSTs and appends one confirmed 
     assert.equal(detail.messages.length, 6)
   } finally {
     try {
-      if (createdProjectId) {
-        await getDb().delete(projects).where(eq(projects.id, createdProjectId))
-      }
+      await getDb().delete(user).where(inArray(user.email, emails))
     } finally {
       await getPool().end()
     }

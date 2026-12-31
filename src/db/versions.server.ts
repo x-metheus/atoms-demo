@@ -40,8 +40,9 @@ import {
   isComponentsFeatureEnabled,
   ModelUnavailableError,
 } from "../lib/env.server.ts"
+import { isValidUuid } from "../lib/utils.ts"
 import { parseAndInstrument } from "../preview/instrument.ts"
-import { isValidUuid } from "./auth.server.ts"
+import { AuthNotConfiguredError } from "./auth.server.ts"
 import type { Database } from "./client.server.ts"
 import { DatabaseNotConfiguredError, getDb } from "./client.server.ts"
 import { messages, projects, versions } from "./schema.ts"
@@ -185,6 +186,7 @@ export type MessageRecord = {
 
 export type ProjectRecord = {
   id: string
+  userId: string
   title: string
   currentVersionId: string | null
   createdAt: Date | string
@@ -598,22 +600,25 @@ export interface VersionsTx {
     now: Date
   ) => Promise<void>
   hasInflightForProject: (projectId: string) => Promise<boolean>
-  softDeleteProject: (projectId: string) => Promise<boolean>
+  softDeleteProject: (projectId: string, userId: string) => Promise<boolean>
   findUserMessage: (
     projectId: string,
     requestId: string
   ) => Promise<MessageRecord | null>
   recentMessages: (projectId: string) => Promise<PublicMessage[]>
   insertProject: (input: {
+    userId: string
     title: string
     currentVersionId: string | null
   }) => Promise<ProjectRecord>
   findProject: (
     projectId: string,
+    userId: string,
     lock?: boolean
   ) => Promise<ProjectRecord | null>
   conditionalUpdateCurrentVersion: (input: {
     projectId: string
+    userId: string
     expectedCurrentVersionId: string | null
     nextVersionId: string
   }) => Promise<boolean>
@@ -654,10 +659,14 @@ export interface VersionsRepository {
     scope?: { projectId: string; now: () => Date }
   ) => Promise<T>
   listProjects: (input: {
+    userId: string
     cursor?: { updatedAt: Date; id: string } | null
     limit: number
   }) => Promise<ProjectRecord[]>
-  findProject: (projectId: string) => Promise<ProjectRecord | null>
+  findProject: (
+    projectId: string,
+    userId: string
+  ) => Promise<ProjectRecord | null>
   listVersionSummaries: (projectId: string) => Promise<VersionSummaryRecord[]>
   findVersionInProject: (
     projectId: string,
@@ -679,8 +688,12 @@ export interface VersionsRepository {
 
 type DrizzleTxClient = Parameters<Parameters<Database["transaction"]>[0]>[0]
 
-function activeProject(projectId: string) {
-  return and(eq(projects.id, projectId), isNull(projects.deletedAt))
+function activeProject(projectId: string, userId: string) {
+  return and(
+    eq(projects.id, projectId),
+    eq(projects.userId, userId),
+    isNull(projects.deletedAt)
+  )
 }
 
 function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
@@ -724,11 +737,11 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
         .limit(1)
       return rows.length !== 0
     },
-    async softDeleteProject(projectId) {
+    async softDeleteProject(projectId, userId) {
       const rows = await tx
         .update(projects)
         .set({ deletedAt: sql`now()` })
-        .where(activeProject(projectId))
+        .where(activeProject(projectId, userId))
         .returning({ id: projects.id })
       return rows.length !== 0
     },
@@ -763,6 +776,7 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
       const [row] = await tx
         .insert(projects)
         .values({
+          userId: input.userId,
           title: input.title,
           currentVersionId: input.currentVersionId,
         })
@@ -770,11 +784,11 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
       return row
     },
 
-    async findProject(projectId, lock) {
+    async findProject(projectId, userId, lock) {
       const query = tx
         .select()
         .from(projects)
-        .where(activeProject(projectId))
+        .where(activeProject(projectId, userId))
         .limit(1)
       const rows = await (lock ? query.for("no key update") : query)
       return rows.at(0) ?? null
@@ -785,6 +799,7 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
         UPDATE projects
         SET current_version_id = ${input.nextVersionId}::uuid, updated_at = now()
         WHERE id = ${input.projectId}::uuid AND deleted_at IS NULL
+          AND user_id = ${input.userId}
           AND current_version_id IS NOT DISTINCT FROM ${input.expectedCurrentVersionId}::uuid
         RETURNING id
       `)
@@ -895,16 +910,22 @@ export function createDrizzleRepository(db: Database): VersionsRepository {
       return db
         .select()
         .from(projects)
-        .where(and(isNull(projects.deletedAt), cursorCondition))
+        .where(
+          and(
+            eq(projects.userId, input.userId),
+            isNull(projects.deletedAt),
+            cursorCondition
+          )
+        )
         .orderBy(desc(projects.updatedAt), desc(projects.id))
         .limit(input.limit)
     },
 
-    async findProject(projectId) {
+    async findProject(projectId, userId) {
       const rows = await db
         .select()
         .from(projects)
-        .where(activeProject(projectId))
+        .where(activeProject(projectId, userId))
         .limit(1)
       return rows.at(0) ?? null
     },
@@ -984,14 +1005,17 @@ export function createDrizzleRepository(db: Database): VersionsRepository {
 }
 
 export type CreateProjectInput = {
+  userId: string
   title?: string
 }
 
 export type DeleteProjectInput = {
+  userId: string
   projectId: string
 }
 
 export type ListProjectsInput = {
+  userId: string
   cursor?: string | null
   limit?: number
 }
@@ -1002,6 +1026,7 @@ export type ListProjectsResult = {
 }
 
 export type GetProjectPreviewInput = {
+  userId: string
   projectId: string
   versionId?: string | null
 }
@@ -1012,6 +1037,7 @@ export type ProjectPreviewResult = {
 }
 
 export type GetProjectDetailInput = {
+  userId: string
   projectId: string
   versionId?: string | null
   requestId?: string | null
@@ -1026,10 +1052,12 @@ export type ProjectDetailResult = {
 }
 
 export type CreateRestoreProposalInput = RestoreRequest & {
+  userId: string
   projectId: string
 }
 
 export type ConfirmCandidateInput = {
+  userId: string
   projectId: string
   ref: CandidateRef
   outcome: "ready" | "failed"
@@ -1048,6 +1076,7 @@ type ConfirmationReceipt =
   | { status: "saved"; versionId: string; idempotent: true }
 
 export type BeginChatTurnInput = ChatRequest & {
+  userId: string
   ensureModel?: () => void
 }
 
@@ -1066,6 +1095,7 @@ export type BeginChatTurnResult =
     }
 
 export type InflightRef = {
+  userId: string
   projectId: string
   requestId: string
   baseVersionId: string | null
@@ -1084,6 +1114,7 @@ export type InflightProgress = {
 }
 
 export type ClaimRepairSlotInput = {
+  userId: string
   projectId: string
   incoming: CandidateRef
   codeRelated?: boolean
@@ -1110,6 +1141,7 @@ export type ClaimRepairSlotResult =
     }
 
 export type CancelRequestInput = {
+  userId: string
   projectId: string
   requestId: string
 }
@@ -1188,10 +1220,10 @@ function matchesCandidate(row: MessageRecord, ref: CandidateRef) {
 
 async function requireProject(
   tx: VersionsTx,
-  input: { projectId: string },
+  input: { projectId: string; userId: string },
   lock = false
 ) {
-  const project = await tx.findProject(input.projectId, lock)
+  const project = await tx.findProject(input.projectId, input.userId, lock)
   if (!project)
     throw new VersionsServiceError(
       404,
@@ -1556,7 +1588,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
     },
 
     async getRequestStatus(input: CancelRequestInput) {
-      const project = await deps.repo.findProject(input.projectId)
+      const project = await deps.repo.findProject(input.projectId, input.userId)
       if (!project)
         throw new VersionsServiceError(
           404,
@@ -1576,13 +1608,12 @@ export function createVersionsService(deps: VersionsServiceDeps) {
       return requestStatusOf(msg)
     },
 
-    async createProject(
-      input: CreateProjectInput = {}
-    ): Promise<ProjectSummary> {
+    async createProject(input: CreateProjectInput): Promise<ProjectSummary> {
       const validatedTitle = validateOptionalTitle(input.title)
       const resolvedTitle = validatedTitle ?? DEFAULT_UNTITLED_PROJECT_TITLE
       const project = await deps.repo.withTransaction(async (tx) =>
         tx.insertProject({
+          userId: input.userId,
           title: resolvedTitle,
           currentVersionId: null,
         })
@@ -1590,17 +1621,26 @@ export function createVersionsService(deps: VersionsServiceDeps) {
       return toProjectSummary(project)
     },
 
-    async deleteProject({ projectId }: DeleteProjectInput): Promise<boolean> {
-      assertUuidParam(projectId, "INVALID_PROJECT_ID", "projectId")
-      return withProject(projectId, async (tx, busy) => {
-        requireProjectAvailable(busy)
-        return tx.softDeleteProject(projectId)
-      })
+    async deleteProject(input: DeleteProjectInput): Promise<boolean> {
+      assertUuidParam(input.projectId, "INVALID_PROJECT_ID", "projectId")
+      try {
+        return await withProject(input.projectId, async (tx, busy) => {
+          await requireProject(tx, input)
+          requireProjectAvailable(busy)
+          return tx.softDeleteProject(input.projectId, input.userId)
+        })
+      } catch (error) {
+        // Roll back any timeout cleanup before reporting a missing project.
+        if (
+          error instanceof VersionsServiceError &&
+          error.code === "PROJECT_NOT_FOUND"
+        )
+          return false
+        throw error
+      }
     },
 
-    async listProjects(
-      input: ListProjectsInput = {}
-    ): Promise<ListProjectsResult> {
+    async listProjects(input: ListProjectsInput): Promise<ListProjectsResult> {
       const rawLimit = input.limit ?? DEFAULT_LIST_LIMIT
       if (
         !Number.isInteger(rawLimit) ||
@@ -1627,6 +1667,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
       }
 
       const rows = await deps.repo.listProjects({
+        userId: input.userId,
         cursor: decodedCursor,
         limit: rawLimit + 1,
       })
@@ -1653,7 +1694,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
         assertUuidParam(input.versionId, "INVALID_VERSION_ID", "versionId")
       }
 
-      const project = await deps.repo.findProject(input.projectId)
+      const project = await deps.repo.findProject(input.projectId, input.userId)
       if (!project) return null
 
       const targetVersionId = input.versionId ?? project.currentVersionId
@@ -1684,7 +1725,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
         assertUuidParam(input.requestId, "INVALID_REQUEST_ID", "requestId")
       }
 
-      const project = await deps.repo.findProject(input.projectId)
+      const project = await deps.repo.findProject(input.projectId, input.userId)
       if (!project) {
         return null
       }
@@ -1932,14 +1973,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
       try {
         return await deps.repo.withTransaction(async (tx) => {
-          const project = await tx.findProject(input.projectId)
-          if (!project) {
-            throw new VersionsServiceError(
-              404,
-              "PROJECT_NOT_FOUND",
-              "Project not found"
-            )
-          }
+          await requireProject(tx, input)
 
           const assistantMsg = await tx.lockAssistantMessage(
             input.projectId,
@@ -2022,6 +2056,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
           const moved = await tx.conditionalUpdateCurrentVersion({
             projectId: input.projectId,
+            userId: input.userId,
             expectedCurrentVersionId: input.ref.baseVersionId,
             nextVersionId: newVersion.id,
           })
@@ -2270,14 +2305,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
       assertUuidParam(input.requestId, "INVALID_REQUEST_ID", "requestId")
 
       return deps.repo.withTransaction(async (tx) => {
-        const project = await tx.findProject(input.projectId)
-        if (!project) {
-          throw new VersionsServiceError(
-            404,
-            "PROJECT_NOT_FOUND",
-            "Project not found"
-          )
-        }
+        await requireProject(tx, input)
 
         const assistantMsg = await tx.lockAssistantMessage(
           input.projectId,
@@ -2346,7 +2374,7 @@ export function getDefaultService(): VersionsService {
 }
 
 export async function createProject(
-  input: CreateProjectInput = {}
+  input: CreateProjectInput
 ): Promise<ProjectSummary> {
   return getDefaultService().createProject(input)
 }
@@ -2358,7 +2386,7 @@ export async function deleteProject(
 }
 
 export async function listProjects(
-  input: ListProjectsInput = {}
+  input: ListProjectsInput
 ): Promise<ListProjectsResult> {
   return getDefaultService().listProjects(input)
 }
@@ -2517,6 +2545,13 @@ function isDatabaseConnectivityError(error: unknown): boolean {
 }
 
 export function mapErrorToResponse(error: unknown): Response {
+  if (error instanceof AuthNotConfiguredError) {
+    return errorResponse(
+      503,
+      "AUTH_UNAVAILABLE",
+      "登录服务暂时不可用，请稍后重试。"
+    )
+  }
   if (error instanceof VersionsServiceError) {
     return errorResponse(error.statusCode, error.code, error.message)
   }

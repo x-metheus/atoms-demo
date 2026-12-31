@@ -13,6 +13,7 @@ import {
 import { parseAndInstrument } from "../src/preview/instrument.ts"
 
 delete process.env.ATOMS_ENABLE_COMPONENTS
+const USER_A = "user-a"
 const fixture = readFileSync(
   new URL("./fixtures/board/App.jsx", import.meta.url),
   "utf8"
@@ -95,6 +96,7 @@ function mock(decision, ...outputs) {
 function repository(projectId, baseVersionId) {
   const project = {
     id: projectId,
+    userId: USER_A,
     currentVersionId: baseVersionId,
     title: "Board",
     createdAt: new Date(),
@@ -112,8 +114,10 @@ function repository(projectId, baseVersionId) {
   let state = { project, messages: [], versions: baseVersionId ? [seed] : [] }
   let queue = Promise.resolve()
   const access = (draft) => ({
-    async findProject(id) {
-      return draft.project.id === id ? draft.project : null
+    async findProject(id, uid) {
+      return id === draft.project.id && uid === draft.project.userId
+        ? draft.project
+        : null
     },
     async findVersionInProject(id, versionId) {
       return draft.versions.find(
@@ -154,7 +158,11 @@ function repository(projectId, baseVersionId) {
       return row
     },
     async conditionalUpdateCurrentVersion(input) {
-      if (input.expectedCurrentVersionId !== draft.project.currentVersionId)
+      if (
+        input.projectId !== draft.project.id ||
+        input.userId !== draft.project.userId ||
+        input.expectedCurrentVersionId !== draft.project.currentVersionId
+      )
         return false
       draft.project.currentVersionId = input.nextVersionId
       return true
@@ -223,15 +231,24 @@ function setup(model, existing = false, options = {}) {
         body: JSON.stringify(body),
       }),
       operation,
-      { service, model, ...options }
+      {
+        service,
+        model,
+        resolveSession: async () => ({
+          ok: true,
+          user: { id: USER_A, email: "a@test.local", name: "User A" },
+        }),
+        ...options,
+      }
     )
   const chat = (input = {}) => invoke("chat", { ...base, ...input })
   const repair = (ref, diagnostic = render) =>
     invoke("repair", { projectId, ...ref, diagnostic })
   const cancel = () => invoke("cancel", { projectId, requestId })
   const confirm = (ref, outcome = "ready") =>
-    confirmCandidate({ projectId, ref, outcome }, repo)
-  const detail = () => service.getProjectDetail({ projectId, requestId })
+    confirmCandidate({ userId: USER_A, projectId, ref, outcome }, repo)
+  const detail = () =>
+    service.getProjectDetail({ userId: USER_A, projectId, requestId })
   const assistant = () =>
     repo.state.messages.find(
       (m) => m.role === "assistant" && m.requestId === requestId
@@ -495,6 +512,7 @@ it("T26/T29 stages invalid JSX, repairs once under double submission and commits
   await assert.rejects(
     confirmCandidate(
       {
+        userId: USER_A,
         projectId: s.projectId,
         ref: second.ref,
         outcome: "ready",
@@ -675,9 +693,10 @@ it("T31 model 429, expired budgets and infrastructure failures never retry", asy
 
 it("T32 generating and pending replays do not rerun inference, expired writes cannot stage", async () => {
   const s = setup(mock(create))
-  const started = await s.service.beginChatTurn(s.base)
+  const turn = { userId: USER_A, ...s.base }
+  const started = await s.service.beginChatTurn(turn)
   const ref = {
-    ...s.base,
+    ...turn,
     attempt: 0,
     expiresAt: started.expiresAt,
   }
@@ -758,12 +777,31 @@ it("HTTP 503 for missing model config creates no turn and does not block existin
     const s = setup(undefined)
     assert.equal((await s.chat()).status, 503)
     assert.equal(s.repo.state.messages.length, 0)
-    await s.service.beginChatTurn(s.base)
+    await s.service.beginChatTurn({ userId: USER_A, ...s.base })
     assert.equal((await (await s.chat()).json()).kind, "replay")
   } finally {
     if (original === undefined) delete process.env.MODEL_API_KEY
     else process.env.MODEL_API_KEY = original
   }
+})
+
+it("HTTP rejects unauthenticated chat before starting a turn or invoking the model", async (t) => {
+  const s = setup(mock(create), false, {
+    resolveSession: async () => ({
+      ok: false,
+      response: Response.json(
+        { error: { code: "UNAUTHORIZED" } },
+        { status: 401 }
+      ),
+    }),
+  })
+  const begin = t.mock.method(s.service, "beginChatTurn")
+  const response = await s.chat()
+  assert.equal(response.status, 401)
+  assert.equal((await response.json()).error.code, "UNAUTHORIZED")
+  assert.equal(begin.mock.callCount(), 0)
+  assert.equal(s.model.doGenerateCalls.length, 0)
+  assert.equal(s.model.doStreamCalls.length, 0)
 })
 
 it("HTTP rejects invalid origin, project, request fields, disabled components and forged selections before inference", async () => {

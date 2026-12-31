@@ -11,6 +11,12 @@ import type {
   VersionSummary,
 } from "./index"
 
+export type AuthUser = {
+  id: string
+  email: string
+  name: string
+}
+
 export type ApiErrorBody = {
   error: {
     code: string

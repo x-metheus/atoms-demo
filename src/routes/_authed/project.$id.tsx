@@ -3,10 +3,14 @@ import {
   Link,
   lazyRouteComponent,
   notFound,
+  redirect,
   useLocation,
 } from "@tanstack/react-router"
 import { createClientOnlyFn, createServerFn } from "@tanstack/react-start"
-import { setResponseHeader } from "@tanstack/react-start/server"
+import {
+  getRequestHeaders,
+  setResponseHeader,
+} from "@tanstack/react-start/server"
 import { cn } from "cn"
 import {
   ArrowLeftIcon,
@@ -43,9 +47,10 @@ import {
   createWorkspaceController,
   getVersionLabel,
 } from "@/components/workspace/workspace-state"
-import { isValidUuid } from "@/db/auth.server"
+import { getSessionFromHeaders } from "@/db/auth.server"
 import { getProjectDetail } from "@/db/versions.server"
 import { isComponentsFeatureEnabled, isModelConfigured } from "@/lib/env.server"
+import { isValidUuid, sanitizeRedirectPath } from "@/lib/utils"
 import type {
   ComponentMapping,
   PreviewPromotionHandle,
@@ -56,8 +61,8 @@ import type {
 const CodePane = lazyRouteComponent(
   createClientOnlyFn(
     import.meta.glob<typeof CodePaneModule>(
-      "../components/workspace/CodePane.tsx"
-    )["../components/workspace/CodePane.tsx"]
+      "../../components/workspace/CodePane.tsx"
+    )["../../components/workspace/CodePane.tsx"]
   ),
   "CodePane"
 )
@@ -70,7 +75,17 @@ const getWorkspaceData = createServerFn({ method: "GET" })
   })
   .handler(async ({ data: { projectId } }) => {
     setResponseHeader("Cache-Control", "no-store")
-    const detail = await getProjectDetail({ projectId })
+    const session = await getSessionFromHeaders(getRequestHeaders())
+    if (!session) {
+      throw redirect({
+        to: "/login",
+        search: { redirect: sanitizeRedirectPath(`/project/${projectId}`) },
+      })
+    }
+    const detail = await getProjectDetail({
+      userId: session.user.id,
+      projectId,
+    })
     if (!detail) throw notFound()
     return {
       detail,
@@ -79,7 +94,7 @@ const getWorkspaceData = createServerFn({ method: "GET" })
     }
   })
 
-export const Route = createFileRoute("/project/$id")({
+export const Route = createFileRoute("/_authed/project/$id")({
   loader: ({ params }) => getWorkspaceData({ data: { projectId: params.id } }),
   gcTime: 0,
   pendingComponent: () => (
@@ -128,11 +143,17 @@ function Workspace({
 }: {
   data: Awaited<ReturnType<typeof getWorkspaceData>>
 }) {
+  const { user } = Route.useRouteContext()
   const { detail, modelConfigured, componentsEnabled } = data
   const { project } = detail
   const promotionRef = useRef<PreviewPromotionHandle>(null)
   const [workspace] = useState(() =>
-    createWorkspaceController(data, promotionRef)
+    createWorkspaceController(data, promotionRef, undefined, {
+      onUnauthorized: () =>
+        window.location.assign(
+          `/login?redirect=${encodeURIComponent(`/project/${project.id}`)}`
+        ),
+    })
   )
   const view = useSyncExternalStore(
     workspace.subscribe,
@@ -231,6 +252,7 @@ function Workspace({
           )}
         >
           <WorkspaceToolbar
+            user={user}
             projectId={project.id}
             projectTitle={project.title}
             versionLabel={getVersionLabel(view.versions, view.activeVersionId)}

@@ -3,7 +3,10 @@ import { randomUUID } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, it } from "node:test"
-import { assertSameOrigin } from "../src/db/auth.server.ts"
+import {
+  AuthNotConfiguredError,
+  assertSameOrigin,
+} from "../src/db/auth.server.ts"
 import {
   DatabaseNotConfiguredError,
   normalizeDatabaseUrl,
@@ -22,7 +25,11 @@ import {
   toPublicMessage,
   VersionsServiceError,
 } from "../src/db/versions.server.ts"
+import { isValidUuid, sanitizeRedirectPath } from "../src/lib/utils.ts"
 import { GENERATED_BOARD } from "./fixtures/generated-board.ts"
+
+const USER_A = "user-a"
+const USER_B = "user-b"
 
 const SAMPLE_APP_JSX = `function Header() {
   return <h1>Task Board</h1>
@@ -73,9 +80,9 @@ function createInMemoryRepository() {
 
   function makeTx(draft) {
     return {
-      async softDeleteProject(projectId) {
+      async softDeleteProject(projectId, userId) {
         const row = draft.projects.get(projectId)
-        if (!row || row.deletedAt) return false
+        if (!row || row.userId !== userId || row.deletedAt) return false
         row.deletedAt = nextDate()
         return true
       },
@@ -84,6 +91,7 @@ function createInMemoryRepository() {
         const now = nextDate()
         const row = {
           id: randomUUID(),
+          userId: input.userId,
           title: input.title,
           currentVersionId: input.currentVersionId,
           createdAt: now,
@@ -93,15 +101,18 @@ function createInMemoryRepository() {
         return structuredClone(row)
       },
 
-      async findProject(projectId) {
+      async findProject(projectId, userId) {
         const row = draft.projects.get(projectId)
-        return row && !row.deletedAt ? structuredClone(row) : null
+        return row && row.userId === userId && !row.deletedAt
+          ? structuredClone(row)
+          : null
       },
 
       async conditionalUpdateCurrentVersion(input) {
         const row = draft.projects.get(input.projectId)
         if (
           !row ||
+          row.userId !== input.userId ||
           row.deletedAt ||
           row.currentVersionId !== input.expectedCurrentVersionId
         ) {
@@ -254,7 +265,7 @@ function createInMemoryRepository() {
 
     async listProjects(input) {
       let rows = Array.from(state.projects.values()).filter(
-        (row) => !row.deletedAt
+        (row) => row.userId === input.userId && !row.deletedAt
       )
       rows.sort((a, b) => {
         const diff = b.updatedAt.getTime() - a.updatedAt.getTime()
@@ -273,9 +284,11 @@ function createInMemoryRepository() {
       return rows.slice(0, input.limit).map((r) => structuredClone(r))
     },
 
-    async findProject(projectId) {
+    async findProject(projectId, userId) {
       const row = state.projects.get(projectId)
-      return row && !row.deletedAt ? structuredClone(row) : null
+      return row && row.userId === userId && !row.deletedAt
+        ? structuredClone(row)
+        : null
     },
 
     async listVersionSummaries(projectId) {
@@ -338,6 +351,29 @@ function createInMemoryRepository() {
 
   return repo
 }
+
+describe("route parameters", () => {
+  it("accepts UUIDs and rejects malformed project IDs", () => {
+    assert.equal(isValidUuid(randomUUID()), true)
+    assert.equal(isValidUuid("abc"), false)
+  })
+
+  it("preserves local paths and falls back to home for external or login redirects", () => {
+    assert.equal(sanitizeRedirectPath("/project/abc?x=1"), "/project/abc?x=1")
+    for (const value of [
+      "//evil.com",
+      "https://evil.com",
+      "/\\evil.com",
+      "/login",
+      "/login?redirect=/",
+      null,
+      42,
+      ["/project/abc"],
+    ]) {
+      assert.equal(sanitizeRedirectPath(value), "/")
+    }
+  })
+})
 
 describe("auth.server: assertSameOrigin", () => {
   it("allows safe methods without Origin or Referer", () => {
@@ -842,6 +878,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     const service = createVersionsService({ repo, now: nowFn })
     async function createSavedProject(files = GENERATED_BOARD.files) {
       const { id: projectId } = await service.createProject({
+        userId: USER_A,
         title: GENERATED_BOARD.title,
       })
       const requestId = randomUUID()
@@ -873,32 +910,84 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
           },
         },
       })
-      return (await service.getProjectDetail({ projectId })).project
+      return (await service.getProjectDetail({ userId: USER_A, projectId }))
+        .project
     }
     return { repo, service, createSavedProject }
   }
 
+  it("hides another user's project even with valid version and candidate references", async () => {
+    const { service, createSavedProject } = setupService()
+    const { id: projectId, currentVersionId: baseVersionId } =
+      await createSavedProject()
+    const other = { userId: USER_B, projectId }
+    const restore = {
+      projectId,
+      baseVersionId,
+      sourceVersionId: baseVersionId,
+      requestId: randomUUID(),
+    }
+    const { ref } = await service.createRestoreProposal({
+      userId: USER_A,
+      ...restore,
+    })
+    const missing = { statusCode: 404, code: "PROJECT_NOT_FOUND" }
+
+    assert.deepEqual(await service.listProjects({ userId: USER_B }), {
+      projects: [],
+      nextCursor: null,
+    })
+    assert.equal(await service.getProjectDetail(other), null)
+    assert.equal(await service.deleteProject(other), false)
+    await assert.rejects(
+      service.beginChatTurn({
+        ...other,
+        requestId: randomUUID(),
+        baseVersionId,
+        message: "修改看板",
+      }),
+      missing
+    )
+    await assert.rejects(
+      service.createRestoreProposal({ userId: USER_B, ...restore }),
+      missing
+    )
+    await assert.rejects(
+      service.confirmCandidate({ ...other, ref, outcome: "ready" }),
+      missing
+    )
+    const detail = await service.getProjectDetail({
+      userId: USER_A,
+      projectId,
+      requestId: ref.requestId,
+    })
+    assert.equal(detail.requestStatus.status, "pending")
+    assert.equal(detail.project.currentVersionId, baseVersionId)
+  })
+
   it("lists only created projects, paginates, and leaves the list empty after deletion", async () => {
     const { service, createSavedProject } = setupService()
     const empty = { projects: [], nextCursor: null }
-    assert.deepEqual(await service.listProjects(), empty)
+    assert.deepEqual(await service.listProjects({ userId: USER_A }), empty)
     const saved = await createSavedProject()
     assert.equal(saved.title, GENERATED_BOARD.title)
     assert.ok(saved.currentVersionId)
 
     const blank = await service.createProject({
+      userId: USER_A,
       title: "  Blank Workspace  ",
     })
     assert.equal(blank.title, "Blank Workspace")
     assert.equal(blank.currentVersionId, null)
 
     // Lists all 2 projects newest first with cursor pagination
-    const page1 = await service.listProjects({ limit: 1 })
+    const page1 = await service.listProjects({ userId: USER_A, limit: 1 })
     assert.equal(page1.projects.length, 1)
     assert.equal(page1.projects[0].id, blank.id)
     assert.ok(page1.nextCursor)
 
     const page2 = await service.listProjects({
+      userId: USER_A,
       limit: 1,
       cursor: page1.nextCursor,
     })
@@ -909,15 +998,15 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     // Unknown project returns null
     assert.equal(
       await service.getProjectDetail({
+        userId: USER_A,
         projectId: randomUUID(),
       }),
       null
     )
 
     // Detail returns clean version files, strips files from version summaries, strips execution from messages
-    const detail = await service.getProjectDetail({
-      projectId: saved.id,
-    })
+    const savedProject = { userId: USER_A, projectId: saved.id }
+    const detail = await service.getProjectDetail(savedProject)
     assert.ok(detail)
     assert.deepEqual(detail.version?.files, GENERATED_BOARD.files)
     assert.equal(detail.versions.length, 1)
@@ -931,6 +1020,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     await assert.rejects(
       () =>
         service.getProjectDetail({
+          userId: USER_A,
           projectId: blank.id,
           versionId: saved.currentVersionId,
         }),
@@ -940,17 +1030,24 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         err.code === "VERSION_NOT_FOUND"
     )
 
-    assert.equal(await service.deleteProject({ projectId: saved.id }), true)
-    assert.equal(await service.getProjectDetail({ projectId: saved.id }), null)
-    assert.equal(await service.deleteProject({ projectId: saved.id }), false)
-    assert.deepEqual((await service.listProjects()).projects, [blank])
-    assert.equal(await service.deleteProject({ projectId: blank.id }), true)
-    assert.deepEqual(await service.listProjects(), empty)
+    assert.equal(await service.deleteProject(savedProject), true)
+    assert.equal(await service.getProjectDetail(savedProject), null)
+    assert.equal(await service.deleteProject(savedProject), false)
+    assert.deepEqual(
+      (await service.listProjects({ userId: USER_A })).projects,
+      [blank]
+    )
+    assert.equal(
+      await service.deleteProject({ userId: USER_A, projectId: blank.id }),
+      true
+    )
+    assert.deepEqual(await service.listProjects({ userId: USER_A }), empty)
   })
 
   it("handles blank project first-version commit (baseVersionId: null) and concurrent first-version conflict", async () => {
     const { repo, service } = setupService()
     const blank = await service.createProject({
+      userId: USER_A,
       title: "First App",
     })
     assert.equal(blank.currentVersionId, null)
@@ -992,6 +1089,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Pending requestStatus exposes staged proposal while messages[] strips execution
     const pendingDetail = await service.getProjectDetail({
+      userId: USER_A,
       projectId: blank.id,
       requestId: req1,
     })
@@ -1001,6 +1099,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     const [res1, res2] = await Promise.all([
       service.confirmCandidate({
+        userId: USER_A,
         projectId: blank.id,
         ref: {
           requestId: req1,
@@ -1011,6 +1110,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         outcome: "ready",
       }),
       service.confirmCandidate({
+        userId: USER_A,
         projectId: blank.id,
         ref: {
           requestId: req2,
@@ -1083,6 +1183,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     await assert.rejects(
       () =>
         service.confirmCandidate({
+          userId: USER_A,
           projectId: randomUUID(),
           ref: {
             requestId: req1,
@@ -1097,6 +1198,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Stale candidateId -> 409 conflict
     const stale = await service.confirmCandidate({
+      userId: USER_A,
       projectId: project.id,
       ref: {
         requestId: req1,
@@ -1112,8 +1214,9 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     })
 
     // Concurrent duplicate confirmCandidate calls: one commits, one replays idempotently
-    const [rA, rB] = await Promise.all([
+    const confirm = () =>
       service.confirmCandidate({
+        userId: USER_A,
         projectId: project.id,
         ref: {
           requestId: req1,
@@ -1122,18 +1225,8 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
           candidateId: "cand-v2",
         },
         outcome: "ready",
-      }),
-      service.confirmCandidate({
-        projectId: project.id,
-        ref: {
-          requestId: req1,
-          baseVersionId: v1,
-          attempt: 0,
-          candidateId: "cand-v2",
-        },
-        outcome: "ready",
-      }),
-    ])
+      })
+    const [rA, rB] = await Promise.all([confirm(), confirm()])
 
     assert.equal(rA.status, "saved")
     assert.equal(rB.status, "saved")
@@ -1149,16 +1242,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     assert.equal("proposal" in savedMsg.parts.execution, false)
 
     // Explicit sequential idempotent replay still returns idempotent: true
-    const replay = await service.confirmCandidate({
-      projectId: project.id,
-      ref: {
-        requestId: req1,
-        baseVersionId: v1,
-        attempt: 0,
-        candidateId: "cand-v2",
-      },
-      outcome: "ready",
-    })
+    const replay = await confirm()
     assert.deepEqual(replay, {
       status: "saved",
       versionId: rA.versionId,
@@ -1194,6 +1278,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     const versionCountBefore = repo._state.versions.size
     const conflictRes = await service.confirmCandidate({
+      userId: USER_A,
       projectId: project.id,
       ref: {
         requestId: reqStaleBase,
@@ -1242,6 +1327,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     })
 
     const failRes = await service.confirmCandidate({
+      userId: USER_A,
       projectId: project.id,
       ref: {
         requestId: reqFail,
@@ -1307,6 +1393,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     await assert.rejects(
       () =>
         service.claimRepairSlot({
+          userId: USER_A,
           projectId: randomUUID(),
           incoming: {
             requestId: reqId,
@@ -1322,8 +1409,9 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     )
 
     // Concurrent double repair claim: exactly one wins "repair", second gets "ignore"
-    const [claim1, claim2] = await Promise.all([
+    const claim = () =>
       service.claimRepairSlot({
+        userId: USER_A,
         projectId: project.id,
         incoming: {
           requestId: reqId,
@@ -1335,21 +1423,8 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
         withinScope: true,
         diagnostic,
         ttlMs: 30_000,
-      }),
-      service.claimRepairSlot({
-        projectId: project.id,
-        incoming: {
-          requestId: reqId,
-          baseVersionId: v1,
-          attempt: 0,
-          candidateId: "cand-0",
-        },
-        codeRelated: true,
-        withinScope: true,
-        diagnostic,
-        ttlMs: 30_000,
-      }),
-    ])
+      })
+    const [claim1, claim2] = await Promise.all([claim(), claim()])
 
     const actions = [claim1.action, claim2.action].sort()
     assert.deepEqual(actions, ["ignore", "repair"])
@@ -1369,6 +1444,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     // Advance clock past expiresAt -> getProjectDetail(?requestId=...) marks it failed with EXECUTION_TIMEOUT
     fakeNow = new Date("2026-01-02T00:01:00.000Z")
     const detail = await service.getProjectDetail({
+      userId: USER_A,
       projectId: project.id,
       requestId: reqId,
     })
@@ -1403,6 +1479,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
       },
     })
     const stopRes = await service.claimRepairSlot({
+      userId: USER_A,
       projectId: project.id,
       incoming: {
         requestId: restoreReqId,
@@ -1453,6 +1530,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     repo.setProjectVersionDirect(project.id, newerVersion.id)
 
     const staleRepair = await service.claimRepairSlot({
+      userId: USER_A,
       projectId: project.id,
       incoming: {
         requestId: staleReqId,
@@ -1502,6 +1580,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     })
 
     const cancelPending = await service.cancelRequest({
+      userId: USER_A,
       projectId: project.id,
       requestId: pendingReq,
     })
@@ -1512,6 +1591,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     // Cancel already-saved request -> keeps saved status and versionId untouched!
     const detail = await service.getProjectDetail({
+      userId: USER_A,
       projectId: project.id,
     })
     const savedAssistantMsg = detail.messages.find(
@@ -1520,6 +1600,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     assert.ok(savedAssistantMsg)
 
     const cancelSaved = await service.cancelRequest({
+      userId: USER_A,
       projectId: project.id,
       requestId: savedAssistantMsg.requestId,
     })
@@ -1530,6 +1611,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     await assert.rejects(
       () =>
         service.cancelRequest({
+          userId: USER_A,
           projectId: randomUUID(),
           requestId: savedAssistantMsg.requestId,
         }),
@@ -1570,6 +1652,21 @@ describe("drizzle migration SQL verification", () => {
       /ALTER TABLE "projects" ADD COLUMN "deleted_at" timestamp with time zone/
     )
 
+    const auth = journal.entries.find(({ idx }) => idx === 3)
+    assert.ok(auth)
+    assert.match(auth.tag, /^0003_/)
+    const sql3 = readFileSync(resolve(drizzleDir, `${auth.tag}.sql`), "utf8")
+    assert.match(sql3, /TRUNCATE TABLE "projects" CASCADE/)
+    assert.match(sql3, /CREATE TABLE "user"/)
+    assert.match(sql3, /CREATE TABLE "session"/)
+    assert.match(sql3, /CREATE TABLE "account"/)
+    assert.match(sql3, /CREATE TABLE "verification"/)
+    assert.match(
+      sql3,
+      /ALTER TABLE "projects" ADD COLUMN "user_id" text NOT NULL/
+    )
+    assert.match(sql3, /"projects_user_updated_idx"/)
+
     assert.match(sql0, /CREATE TABLE "projects"/)
     assert.match(sql0, /CREATE TABLE "versions"/)
     assert.match(sql0, /CREATE TABLE "messages"/)
@@ -1599,6 +1696,12 @@ describe("drizzle migration SQL verification", () => {
       new ProposalValidationError("JSX_PARSE_ERROR", "Syntax error")
     )
     assert.equal(r422.status, 422)
+
+    const authError = mapErrorToResponse(
+      new AuthNotConfiguredError("BETTER_AUTH_SECRET=sensitive-value")
+    )
+    assert.equal(authError.status, 503)
+    assert.doesNotMatch(await authError.text(), /sensitive-value/)
 
     const r503a = mapErrorToResponse(new DatabaseNotConfiguredError())
     assert.equal(r503a.status, 503)

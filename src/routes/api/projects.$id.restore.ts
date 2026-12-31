@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { assertSameOrigin, isValidUuid } from "../../db/auth.server.ts"
+import { assertSameOrigin, requireApiSession } from "../../db/auth.server.ts"
 import {
   createRestoreProposal,
   errorResponse,
@@ -8,6 +8,7 @@ import {
   readJsonBody,
   restoreBodySchema,
 } from "../../db/versions.server.ts"
+import { isValidUuid } from "../../lib/utils.ts"
 
 export const Route = createFileRoute("/api/projects/$id/restore")({
   server: {
@@ -20,14 +21,18 @@ export const Route = createFileRoute("/api/projects/$id/restore")({
             origin.reason,
             "Cross-origin request rejected"
           )
-        if (!isValidUuid(params.id))
-          return errorResponse(
-            400,
-            "INVALID_PROJECT_ID",
-            "Project id must be a valid UUID"
-          )
 
         try {
+          const session = await requireApiSession(request)
+          if (!session.ok) return session.response
+
+          if (!isValidUuid(params.id))
+            return errorResponse(
+              400,
+              "INVALID_PROJECT_ID",
+              "Project id must be a valid UUID"
+            )
+
           const parsed = restoreBodySchema.safeParse(
             await readJsonBody(request, 4096)
           )
@@ -39,6 +44,7 @@ export const Route = createFileRoute("/api/projects/$id/restore")({
             )
 
           const result = await createRestoreProposal({
+            userId: session.user.id,
             projectId: params.id,
             ...parsed.data,
           })

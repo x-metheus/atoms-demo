@@ -1,5 +1,6 @@
 import type {
   AppFiles,
+  AuthUser,
   CandidateRef,
   ComponentMapping,
   Diagnostic,
@@ -92,6 +93,7 @@ export type PreviewStageProps = {
 }
 
 export type WorkspaceToolbarProps = {
+  user: AuthUser
   projectId: string
   projectTitle: string
   versionLabel: string | null
