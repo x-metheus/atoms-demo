@@ -3,7 +3,12 @@ import {
   redirect,
   type SearchSchemaInput,
 } from "@tanstack/react-router"
-import { AtomIcon, CircleAlertIcon, DatabaseZapIcon } from "lucide-react"
+import {
+  AtomIcon,
+  CircleAlertIcon,
+  DatabaseZapIcon,
+  SparklesIcon,
+} from "lucide-react"
 import { useState } from "react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -21,6 +26,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { Separator } from "@/components/ui/separator"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
@@ -30,6 +36,11 @@ import {
 } from "@/lib/auth-client"
 import { getAuthState } from "@/lib/auth-fn"
 import { sanitizeRedirectPath } from "@/lib/utils"
+
+const DEMO_ACCOUNT = {
+  email: "demo@demo.com",
+  password: "demodemo",
+} as const
 
 export const Route = createFileRoute("/login")({
   validateSearch: (
@@ -51,21 +62,33 @@ function LoginPage() {
   const { authAvailable } = Route.useRouteContext()
   const { redirect } = Route.useSearch()
   const [mode, setMode] = useState<"login" | "register">("login")
-  const [submitting, setSubmitting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const disabled = submitting || !authAvailable
+  const [submitting, setSubmitting] = useState<
+    "login" | "register" | "demo" | null
+  >(null)
+  const [error, setError] = useState<{
+    source: "form" | "demo"
+    title: string
+    message: string
+  } | null>(null)
+  const isSubmitting = submitting !== null
+  const disabled = isSubmitting || !authAvailable
 
   async function submit(form: HTMLFormElement, register: boolean) {
     if (disabled) return
+    const action = register ? "注册" : "登录"
     const data = new FormData(form)
     const name = String(data.get("name") ?? "")
     const email = String(data.get("email") ?? "")
     const password = String(data.get("password") ?? "")
     if (register && !name.trim()) {
-      setError("请输入姓名。")
+      setError({
+        source: "form",
+        title: `${action}失败`,
+        message: "请输入姓名。",
+      })
       return
     }
-    setSubmitting(true)
+    setSubmitting(register ? "register" : "login")
     setError(null)
     try {
       const result = register
@@ -79,16 +102,50 @@ function LoginPage() {
         window.location.assign(redirect)
         return
       }
-      setError(authErrorMessage(result.error))
+      setError({
+        source: "form",
+        title: `${action}失败`,
+        message: authErrorMessage(result.error),
+      })
     } catch {
-      setError("无法连接登录服务，请检查网络后重试。")
+      setError({
+        source: "form",
+        title: `${action}失败`,
+        message: "无法连接登录服务，请检查网络后重试。",
+      })
     }
-    setSubmitting(false)
+    setSubmitting(null)
+  }
+
+  async function signInDemo() {
+    if (disabled) return
+    setSubmitting("demo")
+    setError(null)
+    try {
+      const result = await authClient.signIn.email(DEMO_ACCOUNT)
+      if (!result.error) {
+        window.location.assign(redirect)
+        return
+      }
+      setError({
+        source: "demo",
+        title: "测试账号登录失败",
+        message: authErrorMessage(result.error),
+      })
+    } catch {
+      setError({
+        source: "demo",
+        title: "测试账号登录失败",
+        message: "无法连接登录服务，请检查网络后重试。",
+      })
+    }
+    setSubmitting(null)
   }
 
   function renderPanel(panel: typeof mode) {
     const register = panel === "register"
     const action = register ? "注册" : "登录"
+    const panelSubmitting = submitting === panel
     return (
       <TabsContent value={panel}>
         <form
@@ -141,18 +198,18 @@ function LoginPage() {
                 </FieldDescription>
               )}
             </Field>
-            {error && (
+            {error?.source === "form" && (
               <Alert variant="destructive">
                 <CircleAlertIcon />
-                <AlertTitle>{action}失败</AlertTitle>
-                <AlertDescription>{error}</AlertDescription>
+                <AlertTitle>{error.title}</AlertTitle>
+                <AlertDescription>{error.message}</AlertDescription>
               </Alert>
             )}
             <Button type="submit" disabled={disabled}>
-              {submitting && (
+              {panelSubmitting && (
                 <Spinner data-icon="inline-start" aria-hidden="true" />
               )}
-              {submitting ? `正在${action}` : action}
+              {panelSubmitting ? `正在${action}` : action}
             </Button>
           </FieldGroup>
         </form>
@@ -183,7 +240,7 @@ function LoginPage() {
           <Tabs
             value={mode}
             onValueChange={(next) => {
-              if (!submitting && (next === "login" || next === "register")) {
+              if (!isSubmitting && (next === "login" || next === "register")) {
                 setMode(next)
                 setError(null)
               }
@@ -193,13 +250,13 @@ function LoginPage() {
             <TabsList className="w-full" aria-label="账户操作">
               <TabsTrigger
                 value="login"
-                disabled={submitting && mode !== "login"}
+                disabled={isSubmitting && mode !== "login"}
               >
                 登录
               </TabsTrigger>
               <TabsTrigger
                 value="register"
-                disabled={submitting && mode !== "register"}
+                disabled={isSubmitting && mode !== "register"}
               >
                 注册
               </TabsTrigger>
@@ -207,6 +264,39 @@ function LoginPage() {
             {renderPanel("login")}
             {renderPanel("register")}
           </Tabs>
+          <div className="flex items-center gap-3 text-xs text-muted-foreground">
+            <Separator className="flex-1" />
+            <span>或免注册体验</span>
+            <Separator className="flex-1" />
+          </div>
+          <div className="flex flex-col gap-2">
+            {error?.source === "demo" && (
+              <Alert variant="destructive">
+                <CircleAlertIcon />
+                <AlertTitle>{error.title}</AlertTitle>
+                <AlertDescription>{error.message}</AlertDescription>
+              </Alert>
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full cursor-pointer"
+              disabled={disabled}
+              onClick={() => void signInDemo()}
+            >
+              {submitting === "demo" ? (
+                <Spinner data-icon="inline-start" aria-hidden="true" />
+              ) : (
+                <SparklesIcon data-icon="inline-start" aria-hidden="true" />
+              )}
+              {submitting === "demo"
+                ? "正在登录测试账号"
+                : "一键使用测试账号登录"}
+            </Button>
+            <p className="text-center text-xs text-muted-foreground">
+              测试账号：{DEMO_ACCOUNT.email}，内含预置示例项目
+            </p>
+          </div>
         </CardContent>
       </Card>
     </main>
