@@ -165,6 +165,9 @@ function repository(projectId, baseVersionId) {
       )
         return false
       draft.project.currentVersionId = input.nextVersionId
+      if (input.nextTitle !== undefined) {
+        draft.project.title = input.nextTitle
+      }
       return true
     },
   })

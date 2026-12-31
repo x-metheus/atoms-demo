@@ -621,6 +621,7 @@ export interface VersionsTx {
     userId: string
     expectedCurrentVersionId: string | null
     nextVersionId: string
+    nextTitle?: string
   }) => Promise<boolean>
   insertVersion: (input: {
     projectId: string
@@ -795,14 +796,27 @@ function wrapDrizzleTx(tx: DrizzleTxClient): VersionsTx {
     },
 
     async conditionalUpdateCurrentVersion(input) {
-      const result = await tx.execute(sql`
-        UPDATE projects
-        SET current_version_id = ${input.nextVersionId}::uuid, updated_at = now()
-        WHERE id = ${input.projectId}::uuid AND deleted_at IS NULL
-          AND user_id = ${input.userId}
-          AND current_version_id IS NOT DISTINCT FROM ${input.expectedCurrentVersionId}::uuid
-        RETURNING id
-      `)
+      const result = await tx.execute(
+        input.nextTitle !== undefined
+          ? sql`
+              UPDATE projects
+              SET current_version_id = ${input.nextVersionId}::uuid,
+                  title = ${input.nextTitle},
+                  updated_at = now()
+              WHERE id = ${input.projectId}::uuid AND deleted_at IS NULL
+                AND user_id = ${input.userId}
+                AND current_version_id IS NOT DISTINCT FROM ${input.expectedCurrentVersionId}::uuid
+              RETURNING id
+            `
+          : sql`
+              UPDATE projects
+              SET current_version_id = ${input.nextVersionId}::uuid, updated_at = now()
+              WHERE id = ${input.projectId}::uuid AND deleted_at IS NULL
+                AND user_id = ${input.userId}
+                AND current_version_id IS NOT DISTINCT FROM ${input.expectedCurrentVersionId}::uuid
+              RETURNING id
+            `
+      )
       return (result.rowCount ?? result.rows.length) > 0
     },
 
@@ -1072,8 +1086,8 @@ export type ConfirmCandidateResult =
 
 type ConfirmationReceipt =
   | Exclude<ConfirmCandidateResult, { status: "saved" }>
-  | { status: "saved"; versionId: string; files: AppFiles }
-  | { status: "saved"; versionId: string; idempotent: true }
+  | { status: "saved"; versionId: string; files: AppFiles; title: string }
+  | { status: "saved"; versionId: string; title: string; idempotent: true }
 
 export type BeginChatTurnInput = ChatRequest & {
   userId: string
@@ -1973,7 +1987,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
 
       try {
         return await deps.repo.withTransaction(async (tx) => {
-          await requireProject(tx, input)
+          const project = await requireProject(tx, input)
 
           const assistantMsg = await tx.lockAssistantMessage(
             input.projectId,
@@ -1999,6 +2013,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             return {
               status: "saved" as const,
               versionId: assistantMsg.versionId,
+              title: project.title,
               idempotent: true as const,
             }
           }
@@ -2054,11 +2069,21 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             summary: proposal.summary,
           })
 
+          const trimmedTitle =
+            input.ref.baseVersionId === null && proposal.kind === "app"
+              ? proposal.title?.trim()
+              : undefined
+          const nextTitle =
+            trimmedTitle && trimmedTitle.length <= MAX_TITLE_LENGTH
+              ? trimmedTitle
+              : undefined
+
           const moved = await tx.conditionalUpdateCurrentVersion({
             projectId: input.projectId,
             userId: input.userId,
             expectedCurrentVersionId: input.ref.baseVersionId,
             nextVersionId: newVersion.id,
+            nextTitle,
           })
 
           if (!moved) {
@@ -2083,6 +2108,7 @@ export function createVersionsService(deps: VersionsServiceDeps) {
             status: "saved" as const,
             versionId: newVersion.id,
             files,
+            title: nextTitle ?? project.title,
           }
         })
       } catch (error) {

@@ -182,6 +182,7 @@ function setup(...outputs) {
       userId,
       expectedCurrentVersionId,
       nextVersionId,
+      nextTitle,
     }) {
       if (
         projectId !== project.id ||
@@ -190,6 +191,9 @@ function setup(...outputs) {
       )
         return false
       project.currentVersionId = nextVersionId
+      if (nextTitle !== undefined) {
+        project.title = nextTitle
+      }
       return true
     },
   }

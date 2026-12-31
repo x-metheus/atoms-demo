@@ -120,6 +120,9 @@ function createInMemoryRepository() {
           return false
         }
         row.currentVersionId = input.nextVersionId
+        if (input.nextTitle !== undefined) {
+          row.title = input.nextTitle
+        }
         row.updatedAt = nextDate()
         return true
       },
@@ -1077,15 +1080,15 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
     const { repo, service } = setupService()
     const blank = await service.createProject({
       userId: USER_A,
-      title: "First App",
     })
+    assert.equal(blank.title, "未命名项目")
     assert.equal(blank.currentVersionId, null)
 
     const req1 = randomUUID()
     const req2 = randomUUID()
-    for (const [reqId, candId] of [
-      [req1, "cand-a"],
-      [req2, "cand-b"],
+    for (const [reqId, candId, title] of [
+      [req1, "cand-a", "番茄钟"],
+      [req2, "cand-b", "专注清单"],
     ]) {
       repo.seedMessage({
         projectId: blank.id,
@@ -1104,6 +1107,7 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
             candidateId: candId,
             proposal: {
               kind: "app",
+              title,
               files: {
                 "App.jsx": SAMPLE_APP_JSX,
                 "styles.css": SAMPLE_STYLES_CSS,
@@ -1153,9 +1157,58 @@ describe("versions.server: transactional service scenarios (T10/T11/T13/T29/T30)
 
     const statuses = [res1.status, res2.status].sort()
     assert.deepEqual(statuses, ["conflict", "saved"])
+    const saved = res1.status === "saved" ? res1 : res2
+    const expectedTitle = res1.status === "saved" ? "番茄钟" : "专注清单"
+    assert.equal(saved.title, expectedTitle)
+    assert.equal(repo._state.projects.get(blank.id).title, expectedTitle)
     const conflict = res1.status === "conflict" ? res1 : res2
     assert.equal(conflict.code, "VERSION_CONFLICT")
     assert.equal(repo._state.versions.size, 1)
+
+    // Subsequent app updates (baseVersionId !== null) keep the initial project title
+    const req3 = randomUUID()
+    repo.seedMessage({
+      projectId: blank.id,
+      requestId: req3,
+      role: "assistant",
+      status: "pending",
+      versionId: null,
+      parts: {
+        publicParts: [{ type: "text", text: "Updating app" }],
+        execution: {
+          baseVersionId: saved.versionId,
+          inputHash: req3,
+          origin: "generate",
+          targetKind: "app",
+          attempt: 0,
+          candidateId: "cand-c",
+          proposal: {
+            kind: "app",
+            title: "不应覆盖的标题",
+            files: {
+              "App.jsx": SAMPLE_APP_JSX,
+              "styles.css": SAMPLE_STYLES_CSS,
+            },
+            summary: "Follow-up update",
+          },
+          toolNames: ["writeApp"],
+        },
+      },
+    })
+    const res3 = await service.confirmCandidate({
+      userId: USER_A,
+      projectId: blank.id,
+      ref: {
+        requestId: req3,
+        baseVersionId: saved.versionId,
+        attempt: 0,
+        candidateId: "cand-c",
+      },
+      outcome: "ready",
+    })
+    assert.equal(res3.status, "saved")
+    assert.equal(res3.title, expectedTitle)
+    assert.equal(repo._state.projects.get(blank.id).title, expectedTitle)
   })
 
   it("handles confirmCandidate: happy commit, idempotent replay, concurrent replay, 409 conflict rollback, stale ref, failed outcome, missing project 404", async () => {

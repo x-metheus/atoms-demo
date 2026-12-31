@@ -230,7 +230,7 @@ function Workspace({
         >
           <ChatPanel
             messages={view.messages}
-            projectTitle={project.title}
+            projectTitle={view.projectTitle}
             versions={view.versions}
             activeVersionId={view.activeVersionId}
             mode={mode}
@@ -265,7 +265,7 @@ function Workspace({
           <WorkspaceToolbar
             user={user}
             projectId={project.id}
-            projectTitle={project.title}
+            projectTitle={view.projectTitle}
             versionLabel={getVersionLabel(view.versions, view.activeVersionId)}
             versions={view.versions}
             activeVersionId={view.activeVersionId}

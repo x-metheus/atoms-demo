@@ -28,8 +28,8 @@ const files = {
   "App.jsx": "function App() { return <p>新版</p> }",
   "styles.css": "p { color: red }",
 }
-const proposal = { kind: "app", summary: "更新看板", files }
-const saved = { status: "saved", versionId, files }
+const proposal = { kind: "app", title: "任务看板", summary: "更新看板", files }
+const saved = { status: "saved", versionId, files, title: "任务看板" }
 const diagnostic = {
   phase: "mount",
   code: "RENDER_ERROR",
@@ -58,7 +58,11 @@ function assistant(status, id = requestId) {
 function detail(status, candidate = ref) {
   const currentVersionId = status === "saved" ? versionId : baseVersionId
   return {
-    project: { id: projectId, currentVersionId },
+    project: {
+      id: projectId,
+      title: status === "saved" ? "任务看板" : "未命名项目",
+      currentVersionId,
+    },
     version: {
       id: currentVersionId,
       files: status === "saved" ? files : baseFiles,
@@ -269,6 +273,7 @@ test("only a matching ready callback confirms once and promotion completes befor
   promotion.resolve()
   await saving
   assert.equal(snapshot().stageStatus, "saved")
+  assert.equal(snapshot().projectTitle, "任务看板")
   assert.equal(snapshot().activeVersionId, versionId)
   assert.deepEqual(snapshot().activeFiles, files)
   assert.equal(snapshot().activeCandidate, null)
@@ -387,6 +392,7 @@ test("restore checks a historical snapshot without a model and promotes it as a 
   assert.deepEqual(requests[1].body, { ...candidate, outcome: "ready" })
   assert.deepEqual(promoted, [[candidate, versionId, files]])
   assert.equal(snapshot().stageStatus, "saved")
+  assert.equal(snapshot().projectTitle, "任务看板")
   assert.equal(snapshot().activeVersionId, versionId)
   assert.deepEqual(snapshot().activeFiles, files)
   assert.deepEqual(

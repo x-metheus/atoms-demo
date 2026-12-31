@@ -179,14 +179,11 @@ function HomePage() {
     setCreating(true)
     setError(null)
     const message = prompt.trim()
-    const body = {
-      title: Array.from(message.replace(/\s+/g, " ")).slice(0, 24).join(""),
-    }
     try {
       const response = await fetch("/api/projects", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: "{}",
       })
       if (response.status === 401) {
         window.location.assign("/login?redirect=/")

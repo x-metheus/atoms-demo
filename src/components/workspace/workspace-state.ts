@@ -132,6 +132,7 @@ const confirmationSchema = z.discriminatedUnion("status", [
     status: z.literal("saved"),
     versionId: z.uuid(),
     files: filesSchema,
+    title: z.string().optional(),
   }),
   z.object({ status: z.literal("failed") }),
   z.object({ status: z.literal("conflict") }),
@@ -146,6 +147,7 @@ const disconnectedMessage = "无法确认本轮请求的结果，请检查网络
 const unauthorizedMessage = "登录状态已过期，请重新登录。"
 
 type WorkspaceState = {
+  projectTitle: string
   messages: PublicMessage[]
   versions: VersionSummary[]
   activeVersionId: string | null
@@ -231,6 +233,7 @@ export function createWorkspaceController(
   const listeners = new Set<() => void>()
   let active: Turn | null = null
   let state: WorkspaceState = {
+    projectTitle: detail.project.title,
     messages: detail.messages,
     versions: detail.versions,
     activeVersionId: detail.project.currentVersionId,
@@ -297,7 +300,7 @@ export function createWorkspaceController(
     version?: Pick<
       WorkspaceState,
       "activeVersionId" | "activeFiles" | "versions"
-    >
+    > & { projectTitle?: string }
   ) {
     if (active !== turn) return
     const { requestId, attempt } = turn.stream
@@ -386,6 +389,7 @@ export function createWorkspaceController(
       if (!data || active !== turn) return
       turn.stream = { ...turn.stream, messages: data.messages }
       update({
+        projectTitle: data.project.title ?? state.projectTitle,
         versions: data.versions,
         activeVersionId: data.project.currentVersionId,
         activeFiles: data.version?.files ?? null,
@@ -401,7 +405,8 @@ export function createWorkspaceController(
     turn: Turn,
     versionId: string,
     files: AppFiles,
-    data?: ProjectDetailResponse
+    data?: ProjectDetailResponse,
+    title?: string
   ) {
     if (active !== turn) return
     turn.closing = true
@@ -434,6 +439,7 @@ export function createWorkspaceController(
       createdAt: new Date().toISOString(),
     }
     finish(turn, "saved", warning, versionId, {
+      projectTitle: data?.project.title ?? title ?? state.projectTitle,
       activeVersionId: versionId,
       activeFiles: files,
       versions: versions.some((version) => version.id === versionId)
@@ -759,7 +765,13 @@ export function createWorkspaceController(
         finish(turn, "failed", "本次修改未能保存，已保留上个版本。")
         return
       }
-      await activateSaved(turn, confirmed.versionId, confirmed.files)
+      await activateSaved(
+        turn,
+        confirmed.versionId,
+        confirmed.files,
+        undefined,
+        confirmed.title
+      )
     } catch {
       if (active !== turn) return
       update({

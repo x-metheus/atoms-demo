@@ -47,6 +47,7 @@ export type ConfirmVersionResponse =
       status: "saved"
       versionId: string
       files: AppFiles
+      title?: string
       idempotent?: true
     }
   | {

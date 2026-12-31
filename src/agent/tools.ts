@@ -204,9 +204,16 @@ export function createToolSession({
     }),
     writeApp: tool({
       description:
-        "提交完整的 App.jsx 和 styles.css，两个文件都不能为空，合计不超过 128 KiB。",
+        "提交完整的 App.jsx 和 styles.css，两个文件都不能为空，合计不超过 128 KiB。title 填写简短的应用名称（2-12字），不要复述用户提示词。",
       inputSchema: z.strictObject({
-        title: z.string().trim().min(1).max(120),
+        title: z
+          .string()
+          .trim()
+          .min(1)
+          .max(120)
+          .describe(
+            "简短的应用名称（如「番茄钟」「项目看板」），不要复述整句需求。"
+          ),
         jsx: source,
         css: source,
         summary,
