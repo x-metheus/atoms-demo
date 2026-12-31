@@ -1,6 +1,7 @@
 import process from "node:process"
 import { config as loadDotenv } from "dotenv"
 import { defineConfig } from "drizzle-kit"
+import { normalizeDatabaseUrl } from "./src/db/client.server.ts"
 
 loadDotenv({ path: ".env.local", override: false, quiet: true })
 
@@ -17,6 +18,6 @@ export default defineConfig({
   schema: "./src/db/schema.ts",
   out: "./drizzle",
   dbCredentials: {
-    url: databaseUrl,
+    url: normalizeDatabaseUrl(databaseUrl),
   },
 })

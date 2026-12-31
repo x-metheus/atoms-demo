@@ -4,6 +4,7 @@ import { it } from "node:test"
 import { eq } from "drizzle-orm"
 import { drizzle } from "drizzle-orm/node-postgres"
 import { Pool } from "pg"
+import { normalizeDatabaseUrl } from "../src/db/client.server.ts"
 import * as schema from "../src/db/schema.ts"
 import {
   confirmCandidate,
@@ -32,7 +33,7 @@ function postgresTest(name, run) {
   }, async () => {
     const visitorId = randomUUID()
     const pool = new Pool({
-      connectionString: process.env.DATABASE_URL,
+      connectionString: normalizeDatabaseUrl(process.env.DATABASE_URL),
       max: 3,
       connectionTimeoutMillis: 10000,
     })

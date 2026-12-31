@@ -15,7 +15,10 @@ import {
   VISITOR_COOKIE_NAME,
   verifyVisitorToken,
 } from "../src/db/auth.server.ts"
-import { DatabaseNotConfiguredError } from "../src/db/client.server.ts"
+import {
+  DatabaseNotConfiguredError,
+  normalizeDatabaseUrl,
+} from "../src/db/client.server.ts"
 import {
   computeInputHash,
   confirmVersionBodySchema,
@@ -1780,5 +1783,30 @@ describe("drizzle migration SQL verification", () => {
     assert.equal(r503b.status, 503)
     const body503b = await r503b.text()
     assert.ok(!body503b.includes("secret:pass"))
+  })
+
+  it("normalizeDatabaseUrl promotes deprecated pg sslmode aliases to verify-full", () => {
+    assert.equal(
+      normalizeDatabaseUrl(
+        "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?channel_binding=require&sslmode=require"
+      ),
+      "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?channel_binding=require&sslmode=verify-full"
+    )
+    assert.equal(
+      normalizeDatabaseUrl(
+        "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?uselibpqcompat=true&sslmode=require"
+      ),
+      "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?uselibpqcompat=true&sslmode=require"
+    )
+    assert.equal(
+      normalizeDatabaseUrl(
+        "postgresql://user:pass@localhost:5432/neondb?sslmode=disable"
+      ),
+      "postgresql://user:pass@localhost:5432/neondb?sslmode=disable"
+    )
+    assert.equal(
+      normalizeDatabaseUrl("/var/run/postgresql neondb"),
+      "/var/run/postgresql neondb"
+    )
   })
 })

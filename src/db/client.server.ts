@@ -46,6 +46,26 @@ function ensureLocalEnvLoaded(): void {
   }
 }
 
+const DEPRECATED_SSL_MODES = new Set(["prefer", "require", "verify-ca"])
+
+export function normalizeDatabaseUrl(connectionString: string): string {
+  let url: URL
+  try {
+    url = new URL(connectionString)
+  } catch {
+    return connectionString
+  }
+  if (url.searchParams.get("uselibpqcompat") === "true") {
+    return connectionString
+  }
+  const sslmode = url.searchParams.get("sslmode")
+  if (!sslmode || !DEPRECATED_SSL_MODES.has(sslmode)) {
+    return connectionString
+  }
+  url.searchParams.set("sslmode", "verify-full")
+  return url.toString()
+}
+
 export function getPool(): Pool {
   ensureLocalEnvLoaded()
   const state = getState()
@@ -59,7 +79,7 @@ export function getPool(): Pool {
   }
 
   const pool = new Pool({
-    connectionString,
+    connectionString: normalizeDatabaseUrl(connectionString),
     max: 3,
     idleTimeoutMillis: 5000,
     connectionTimeoutMillis: 10000,
