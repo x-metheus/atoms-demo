@@ -8,6 +8,7 @@ import {
   MousePointer2Icon,
 } from "lucide-react"
 import { useState } from "react"
+import { AccountMenu } from "@/components/auth/AccountMenu"
 import { Badge } from "@/components/ui/badge"
 import { Button, buttonVariants } from "@/components/ui/button"
 import {
@@ -144,6 +145,7 @@ function VersionHistory({
 }
 
 export function WorkspaceToolbar({
+  user,
   projectId,
   projectTitle,
   mode,
@@ -155,7 +157,7 @@ export function WorkspaceToolbar({
 }: WorkspaceToolbarProps) {
   const label = statusLabels[stageStatus]
   return (
-    <header className="flex min-w-0 flex-wrap items-center gap-3 px-4 py-3">
+    <header className="@container flex min-w-0 flex-wrap items-center gap-2 px-2 py-3 sm:gap-3 sm:px-4">
       <Button
         render={<Link to="/" />}
         nativeButton={false}
@@ -172,19 +174,20 @@ export function WorkspaceToolbar({
         </h1>
         <VersionHistory {...history} />
       </div>
-      <div aria-live="polite" className="flex items-center">
-        {label && (
-          <Badge
-            variant={stageStatus === "error" ? "destructive" : "secondary"}
-          >
-            {stageStatus !== "saved" && stageStatus !== "error" && (
-              <Spinner aria-hidden="true" data-icon="inline-start" />
-            )}
-            {label}
-          </Badge>
-        )}
-      </div>
-      <div className="flex w-full flex-wrap items-center justify-center gap-2 sm:w-auto">
+      <AccountMenu user={user} />
+      <div className="flex w-full flex-wrap items-center justify-center gap-2 @4xl:w-auto">
+        <div aria-live="polite" className="flex items-center empty:hidden">
+          {label && (
+            <Badge
+              variant={stageStatus === "error" ? "destructive" : "secondary"}
+            >
+              {stageStatus !== "saved" && stageStatus !== "error" && (
+                <Spinner aria-hidden="true" data-icon="inline-start" />
+              )}
+              {label}
+            </Badge>
+          )}
+        </div>
         <ToggleGroup
           aria-label="工作台视图"
           variant="outline"

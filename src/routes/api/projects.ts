@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { assertSameOrigin } from "@/db/auth.server"
+import { assertSameOrigin, requireApiSession } from "@/db/auth.server"
 import {
   createProject,
   createProjectBodySchema,
@@ -14,6 +14,9 @@ export const Route = createFileRoute("/api/projects")({
     handlers: {
       GET: async ({ request }) => {
         try {
+          const session = await requireApiSession(request)
+          if (!session.ok) return session.response
+
           const url = new URL(request.url)
           const cursor = url.searchParams.get("cursor")
           const rawLimit = url.searchParams.get("limit")
@@ -31,6 +34,7 @@ export const Route = createFileRoute("/api/projects")({
           }
 
           const result = await listProjects({
+            userId: session.user.id,
             cursor,
             limit,
           })
@@ -57,32 +61,36 @@ export const Route = createFileRoute("/api/projects")({
           )
         }
 
-        let rawBody: unknown = {}
         try {
-          const rawText = await request.text()
-          if (rawText.trim().length > 0) {
-            rawBody = JSON.parse(rawText) as unknown
+          const session = await requireApiSession(request)
+          if (!session.ok) return session.response
+
+          let rawBody: unknown = {}
+          try {
+            const rawText = await request.text()
+            if (rawText.trim().length > 0) {
+              rawBody = JSON.parse(rawText) as unknown
+            }
+          } catch {
+            return errorResponse(
+              400,
+              "INVALID_JSON",
+              "Request body must be valid JSON"
+            )
           }
-        } catch {
-          return errorResponse(
-            400,
-            "INVALID_JSON",
-            "Request body must be valid JSON"
-          )
-        }
 
-        const parsed = createProjectBodySchema.safeParse(rawBody)
-        if (!parsed.success) {
-          const firstIssue = parsed.error.issues.at(0)
-          return errorResponse(
-            400,
-            "INVALID_REQUEST_BODY",
-            firstIssue?.message ?? "Invalid project creation payload"
-          )
-        }
+          const parsed = createProjectBodySchema.safeParse(rawBody)
+          if (!parsed.success) {
+            const firstIssue = parsed.error.issues.at(0)
+            return errorResponse(
+              400,
+              "INVALID_REQUEST_BODY",
+              firstIssue?.message ?? "Invalid project creation payload"
+            )
+          }
 
-        try {
           const project = await createProject({
+            userId: session.user.id,
             title: parsed.data.title,
           })
 

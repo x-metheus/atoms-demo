@@ -10,11 +10,17 @@ import {
   uuid,
 } from "drizzle-orm/pg-core"
 import type { AppFiles, MessageStatus, StoredMessageParts } from "@/types"
+import { user } from "./auth-schema.ts"
+
+export * from "./auth-schema.ts"
 
 export const projects = pgTable(
   "projects",
   {
     id: uuid("id").defaultRandom().primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     currentVersionId: uuid("current_version_id").references(
       (): AnyPgColumn => versions.id,
@@ -28,7 +34,9 @@ export const projects = pgTable(
       .notNull(),
     deletedAt: timestamp("deleted_at", { withTimezone: true }),
   },
-  (table) => [index("projects_updated_idx").on(table.updatedAt)]
+  (table) => [
+    index("projects_user_updated_idx").on(table.userId, table.updatedAt),
+  ]
 )
 
 export const versions = pgTable(

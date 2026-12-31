@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { assertSameOrigin, isValidUuid } from "@/db/auth.server"
+import { assertSameOrigin, requireApiSession } from "@/db/auth.server"
 import {
   confirmCandidate,
   confirmVersionBodySchema,
@@ -7,6 +7,7 @@ import {
   jsonResponse,
   mapErrorToResponse,
 } from "@/db/versions.server"
+import { isValidUuid } from "@/lib/utils"
 
 export const Route = createFileRoute("/api/projects/$id/versions")({
   server: {
@@ -21,37 +22,41 @@ export const Route = createFileRoute("/api/projects/$id/versions")({
           )
         }
 
-        if (!isValidUuid(params.id)) {
-          return errorResponse(
-            400,
-            "INVALID_PROJECT_ID",
-            "Project id must be a valid UUID"
-          )
-        }
-
-        let rawBody: unknown
         try {
-          rawBody = (await request.json()) as unknown
-        } catch {
-          return errorResponse(
-            400,
-            "INVALID_JSON",
-            "Request body must be valid JSON"
-          )
-        }
+          const session = await requireApiSession(request)
+          if (!session.ok) return session.response
 
-        const parsed = confirmVersionBodySchema.safeParse(rawBody)
-        if (!parsed.success) {
-          const firstIssue = parsed.error.issues.at(0)
-          return errorResponse(
-            400,
-            "INVALID_REQUEST_BODY",
-            firstIssue?.message ?? "Invalid version confirmation payload"
-          )
-        }
+          if (!isValidUuid(params.id)) {
+            return errorResponse(
+              400,
+              "INVALID_PROJECT_ID",
+              "Project id must be a valid UUID"
+            )
+          }
 
-        try {
+          let rawBody: unknown
+          try {
+            rawBody = (await request.json()) as unknown
+          } catch {
+            return errorResponse(
+              400,
+              "INVALID_JSON",
+              "Request body must be valid JSON"
+            )
+          }
+
+          const parsed = confirmVersionBodySchema.safeParse(rawBody)
+          if (!parsed.success) {
+            const firstIssue = parsed.error.issues.at(0)
+            return errorResponse(
+              400,
+              "INVALID_REQUEST_BODY",
+              firstIssue?.message ?? "Invalid version confirmation payload"
+            )
+          }
+
           const result = await confirmCandidate({
+            userId: session.user.id,
             projectId: params.id,
             ref: {
               requestId: parsed.data.requestId,

@@ -32,6 +32,7 @@ const { mountStandalonePreview } = createRequire(import.meta.url)(
 )
 hooks.deregister()
 
+const USER_A = "user-a"
 const files = {
   "App.jsx": "function App() { return <main>Application</main> }",
   "styles.css": "",
@@ -138,6 +139,7 @@ function previewRepository() {
   const other = { ...previous, id: randomUUID(), projectId: randomUUID() }
   const project = {
     id: projectId,
+    userId: USER_A,
     title: "Demo",
     currentVersionId: current.id,
     createdAt,
@@ -146,8 +148,10 @@ function previewRepository() {
   const lookups = []
   const service = createVersionsService({
     repo: {
-      async findProject(id) {
-        return id === project.id && !project.deletedAt ? project : null
+      async findProject(id, uid) {
+        return id === project.id && uid === project.userId && !project.deletedAt
+          ? project
+          : null
       },
       async findVersionInProject(id, versionId) {
         lookups.push([id, versionId])
@@ -175,16 +179,24 @@ function previewRepository() {
 test("project preview reads only the project and the requested or current version", async () => {
   const { project, projectId, current, previous, other, lookups, getPreview } =
     previewRepository()
-  assert.deepEqual(await getPreview({ projectId }), {
-    project,
+  const { userId, ...summary } = project
+  assert.equal(
+    await getPreview({ userId: "user-b", projectId, versionId: current.id }),
+    null
+  )
+  assert.deepEqual(await getPreview({ userId, projectId }), {
+    project: summary,
     version: current,
   })
-  assert.deepEqual(await getPreview({ projectId, versionId: previous.id }), {
-    project,
-    version: previous,
-  })
+  assert.deepEqual(
+    await getPreview({ userId, projectId, versionId: previous.id }),
+    {
+      project: summary,
+      version: previous,
+    }
+  )
   await assert.rejects(
-    getPreview({ projectId, versionId: other.id }),
+    getPreview({ userId, projectId, versionId: other.id }),
     (error) =>
       error instanceof VersionsServiceError &&
       error.statusCode === 404 &&
@@ -200,20 +212,30 @@ test("project preview reads only the project and the requested or current versio
 test("project preview distinguishes empty projects from missing and deleted projects", async () => {
   const { project, projectId, current, lookups, getPreview } =
     previewRepository()
-  await assert.rejects(getPreview({ projectId: "invalid" }), {
+  await assert.rejects(getPreview({ userId: USER_A, projectId: "invalid" }), {
     code: "INVALID_PROJECT_ID",
   })
-  await assert.rejects(getPreview({ projectId, versionId: "invalid" }), {
-    code: "INVALID_VERSION_ID",
-  })
-  assert.equal(await getPreview({ projectId: randomUUID() }), null)
+  await assert.rejects(
+    getPreview({ userId: USER_A, projectId, versionId: "invalid" }),
+    {
+      code: "INVALID_VERSION_ID",
+    }
+  )
+  assert.equal(
+    await getPreview({ userId: USER_A, projectId: randomUUID() }),
+    null
+  )
   project.currentVersionId = null
-  assert.deepEqual(await getPreview({ projectId, versionId: null }), {
-    project,
+  const { userId, ...summary } = project
+  assert.deepEqual(await getPreview({ userId, projectId, versionId: null }), {
+    project: summary,
     version: null,
   })
   project.deletedAt = new Date()
-  assert.equal(await getPreview({ projectId, versionId: current.id }), null)
+  assert.equal(
+    await getPreview({ userId, projectId, versionId: current.id }),
+    null
+  )
   assert.deepEqual(lookups, [])
 })
 

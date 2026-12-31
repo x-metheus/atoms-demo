@@ -11,7 +11,7 @@ import {
   streamText,
 } from "ai"
 import { z } from "zod"
-import { assertSameOrigin } from "../db/auth.server.ts"
+import { assertSameOrigin, requireApiSession } from "../db/auth.server.ts"
 import {
   errorResponse,
   getDefaultService,
@@ -125,6 +125,7 @@ function configuredModel() {
 }
 
 export type AgentDependencies = {
+  resolveSession?: typeof requireApiSession
   service?: VersionsService
   model?: LanguageModel
   maxContextBytes?: number
@@ -406,7 +407,7 @@ async function executeTurn(run: Run, send: Send, signal: AbortSignal) {
     } catch {
       // A cancellation or another terminal transition may have won the row lock.
       const current = await service
-        .getRequestStatus({ projectId, requestId })
+        .getRequestStatus({ userId: ref.userId, projectId, requestId })
         .catch(() => null)
       if (
         current &&
@@ -474,7 +475,7 @@ function streamTurn(run: Run) {
 
 async function startChat(
   service: VersionsService,
-  input: ChatRequest,
+  input: ChatRequest & { userId: string },
   deps: AgentDependencies
 ) {
   if (input.selection?.kind === "component" && !isComponentsFeatureEnabled())
@@ -483,7 +484,7 @@ async function startChat(
       "COMPONENT_EDIT_DISABLED",
       "组件级编辑功能未启用。"
     )
-  const { projectId, requestId, baseVersionId } = input
+  const { userId, projectId, requestId, baseVersionId } = input
   const started = await service.beginChatTurn({
     ...input,
     ensureModel: deps.model ? undefined : getModelEnv,
@@ -500,6 +501,7 @@ async function startChat(
     model: deps.model ?? configuredModel(),
     maxContextBytes: deps.maxContextBytes,
     ref: {
+      userId,
       projectId,
       requestId,
       baseVersionId,
@@ -515,12 +517,13 @@ async function startChat(
 
 async function startRepair(
   service: VersionsService,
-  input: RepairRequest,
+  input: RepairRequest & { userId: string },
   deps: AgentDependencies
 ) {
-  const { projectId, diagnostic, ...incoming } = input
+  const { userId, projectId, diagnostic, ...incoming } = input
   const { requestId, baseVersionId } = incoming
   const claim = await service.claimRepairSlot({
+    userId,
     projectId,
     incoming,
     diagnostic,
@@ -528,6 +531,7 @@ async function startRepair(
   })
   if (claim.action === "ignore") {
     const { status, versionId } = await service.getRequestStatus({
+      userId,
       projectId,
       requestId,
     })
@@ -555,6 +559,7 @@ async function startRepair(
     model: deps.model ?? configuredModel(),
     maxContextBytes: deps.maxContextBytes,
     ref: {
+      userId,
       projectId,
       requestId,
       baseVersionId,
@@ -577,20 +582,23 @@ export async function handleChatPost(
   if (!origin.ok)
     return errorResponse(403, origin.reason, "Cross-origin request rejected")
   try {
+    const auth = await (deps.resolveSession ?? requireApiSession)(request)
+    if (!auth.ok) return auth.response
+
     // An escaped selection can be up to six JSON bytes per source byte.
     const raw = await readJsonBody(
       request,
       operation === "chat" ? 8 * MAX_APP_FILE_BYTES : 32 * 1024
     )
     if (operation === "chat") {
-      const input = chatBodySchema.parse(raw)
+      const input = { ...chatBodySchema.parse(raw), userId: auth.user.id }
       return await startChat(deps.service ?? getDefaultService(), input, deps)
     }
     if (operation === "repair") {
-      const input = repairBodySchema.parse(raw)
+      const input = { ...repairBodySchema.parse(raw), userId: auth.user.id }
       return await startRepair(deps.service ?? getDefaultService(), input, deps)
     }
-    const input = cancelBodySchema.parse(raw)
+    const input = { ...cancelBodySchema.parse(raw), userId: auth.user.id }
     const result = await (deps.service ?? getDefaultService()).cancelRequest(
       input
     )

@@ -36,7 +36,7 @@ function summarize(history: PublicMessage[]) {
     const text = snippets.join(" ").trim()
     if (
       !text ||
-      /```|function\s+\w+\s*\(|\b(?:cookie|authorization|atoms_vid|MODEL_API_KEY|DATABASE_URL)\b/i.test(
+      /```|function\s+\w+\s*\(|\b(?:cookie|authorization|BETTER_AUTH_SECRET|MODEL_API_KEY|DATABASE_URL)\b/i.test(
         text
       )
     )

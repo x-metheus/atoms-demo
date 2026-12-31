@@ -9,22 +9,34 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as AuthedRouteImport } from './routes/_authed'
+import { Route as LoginRouteImport } from './routes/login'
+import { Route as AuthedIndexRouteImport } from './routes/_authed/index'
 import { Route as ApiChatRouteImport } from './routes/api/chat'
 import { Route as ApiHealthRouteImport } from './routes/api/health'
 import { Route as ApiProjectsRouteImport } from './routes/api/projects'
-import { Route as PreviewIdRouteImport } from './routes/preview.$id'
-import { Route as ProjectIdRouteImport } from './routes/project.$id'
+import { Route as AuthedPreviewIdRouteImport } from './routes/_authed/preview.$id'
+import { Route as AuthedProjectIdRouteImport } from './routes/_authed/project.$id'
+import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiChatCancelRouteImport } from './routes/api/chat.cancel'
 import { Route as ApiChatRepairRouteImport } from './routes/api/chat.repair'
 import { Route as ApiProjectsIdRouteImport } from './routes/api/projects.$id'
 import { Route as ApiProjectsIdRestoreRouteImport } from './routes/api/projects.$id.restore'
 import { Route as ApiProjectsIdVersionsRouteImport } from './routes/api/projects.$id.versions'
 
-const IndexRoute = IndexRouteImport.update({
+const AuthedRoute = AuthedRouteImport.update({
+  id: '/_authed',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LoginRoute = LoginRouteImport.update({
+  id: '/login',
+  path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AuthedIndexRoute = AuthedIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AuthedRoute,
 } as any)
 const ApiChatRoute = ApiChatRouteImport.update({
   id: '/api/chat',
@@ -41,14 +53,19 @@ const ApiProjectsRoute = ApiProjectsRouteImport.update({
   path: '/api/projects',
   getParentRoute: () => rootRouteImport,
 } as any)
-const PreviewIdRoute = PreviewIdRouteImport.update({
+const AuthedPreviewIdRoute = AuthedPreviewIdRouteImport.update({
   id: '/preview/$id',
   path: '/preview/$id',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => AuthedRoute,
 } as any)
-const ProjectIdRoute = ProjectIdRouteImport.update({
+const AuthedProjectIdRoute = AuthedProjectIdRouteImport.update({
   id: '/project/$id',
   path: '/project/$id',
+  getParentRoute: () => AuthedRoute,
+} as any)
+const ApiAuthSplatRoute = ApiAuthSplatRouteImport.update({
+  id: '/api/auth/$',
+  path: '/api/auth/$',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiChatCancelRoute = ApiChatCancelRouteImport.update({
@@ -78,12 +95,14 @@ const ApiProjectsIdVersionsRoute = ApiProjectsIdVersionsRouteImport.update({
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof AuthedIndexRoute
+  '/login': typeof LoginRoute
   '/api/chat': typeof ApiChatRouteWithChildren
   '/api/health': typeof ApiHealthRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/preview/$id': typeof PreviewIdRoute
-  '/project/$id': typeof ProjectIdRoute
+  '/preview/$id': typeof AuthedPreviewIdRoute
+  '/project/$id': typeof AuthedProjectIdRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/chat/cancel': typeof ApiChatCancelRoute
   '/api/chat/repair': typeof ApiChatRepairRoute
   '/api/projects/$id': typeof ApiProjectsIdRouteWithChildren
@@ -91,12 +110,14 @@ export interface FileRoutesByFullPath {
   '/api/projects/$id/versions': typeof ApiProjectsIdVersionsRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
+  '/login': typeof LoginRoute
   '/api/chat': typeof ApiChatRouteWithChildren
   '/api/health': typeof ApiHealthRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/preview/$id': typeof PreviewIdRoute
-  '/project/$id': typeof ProjectIdRoute
+  '/': typeof AuthedIndexRoute
+  '/preview/$id': typeof AuthedPreviewIdRoute
+  '/project/$id': typeof AuthedProjectIdRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/chat/cancel': typeof ApiChatCancelRoute
   '/api/chat/repair': typeof ApiChatRepairRoute
   '/api/projects/$id': typeof ApiProjectsIdRouteWithChildren
@@ -105,12 +126,15 @@ export interface FileRoutesByTo {
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_authed': typeof AuthedRouteWithChildren
+  '/login': typeof LoginRoute
   '/api/chat': typeof ApiChatRouteWithChildren
   '/api/health': typeof ApiHealthRoute
   '/api/projects': typeof ApiProjectsRouteWithChildren
-  '/preview/$id': typeof PreviewIdRoute
-  '/project/$id': typeof ProjectIdRoute
+  '/_authed/': typeof AuthedIndexRoute
+  '/_authed/preview/$id': typeof AuthedPreviewIdRoute
+  '/_authed/project/$id': typeof AuthedProjectIdRoute
+  '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/chat/cancel': typeof ApiChatCancelRoute
   '/api/chat/repair': typeof ApiChatRepairRoute
   '/api/projects/$id': typeof ApiProjectsIdRouteWithChildren
@@ -121,11 +145,13 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/login'
     | '/api/chat'
     | '/api/health'
     | '/api/projects'
     | '/preview/$id'
     | '/project/$id'
+    | '/api/auth/$'
     | '/api/chat/cancel'
     | '/api/chat/repair'
     | '/api/projects/$id'
@@ -133,12 +159,14 @@ export interface FileRouteTypes {
     | '/api/projects/$id/versions'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/'
+    | '/login'
     | '/api/chat'
     | '/api/health'
     | '/api/projects'
+    | '/'
     | '/preview/$id'
     | '/project/$id'
+    | '/api/auth/$'
     | '/api/chat/cancel'
     | '/api/chat/repair'
     | '/api/projects/$id'
@@ -146,12 +174,15 @@ export interface FileRouteTypes {
     | '/api/projects/$id/versions'
   id:
     | '__root__'
-    | '/'
+    | '/_authed'
+    | '/login'
     | '/api/chat'
     | '/api/health'
     | '/api/projects'
-    | '/preview/$id'
-    | '/project/$id'
+    | '/_authed/'
+    | '/_authed/preview/$id'
+    | '/_authed/project/$id'
+    | '/api/auth/$'
     | '/api/chat/cancel'
     | '/api/chat/repair'
     | '/api/projects/$id'
@@ -160,22 +191,36 @@ export interface FileRouteTypes {
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  AuthedRoute: typeof AuthedRouteWithChildren
+  LoginRoute: typeof LoginRoute
   ApiChatRoute: typeof ApiChatRouteWithChildren
   ApiHealthRoute: typeof ApiHealthRoute
   ApiProjectsRoute: typeof ApiProjectsRouteWithChildren
-  PreviewIdRoute: typeof PreviewIdRoute
-  ProjectIdRoute: typeof ProjectIdRoute
+  ApiAuthSplatRoute: typeof ApiAuthSplatRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
+    '/_authed': {
+      id: '/_authed'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof AuthedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/login': {
+      id: '/login'
+      path: '/login'
+      fullPath: '/login'
+      preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_authed/': {
+      id: '/_authed/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof AuthedIndexRouteImport
+      parentRoute: typeof AuthedRoute
     }
     '/api/chat': {
       id: '/api/chat'
@@ -198,18 +243,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiProjectsRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/preview/$id': {
-      id: '/preview/$id'
+    '/_authed/preview/$id': {
+      id: '/_authed/preview/$id'
       path: '/preview/$id'
       fullPath: '/preview/$id'
-      preLoaderRoute: typeof PreviewIdRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof AuthedPreviewIdRouteImport
+      parentRoute: typeof AuthedRoute
     }
-    '/project/$id': {
-      id: '/project/$id'
+    '/_authed/project/$id': {
+      id: '/_authed/project/$id'
       path: '/project/$id'
       fullPath: '/project/$id'
-      preLoaderRoute: typeof ProjectIdRouteImport
+      preLoaderRoute: typeof AuthedProjectIdRouteImport
+      parentRoute: typeof AuthedRoute
+    }
+    '/api/auth/$': {
+      id: '/api/auth/$'
+      path: '/api/auth/$'
+      fullPath: '/api/auth/$'
+      preLoaderRoute: typeof ApiAuthSplatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/chat/cancel': {
@@ -249,6 +301,21 @@ declare module '@tanstack/react-router' {
     }
   }
 }
+
+interface AuthedRouteChildren {
+  AuthedIndexRoute: typeof AuthedIndexRoute
+  AuthedPreviewIdRoute: typeof AuthedPreviewIdRoute
+  AuthedProjectIdRoute: typeof AuthedProjectIdRoute
+}
+
+const AuthedRouteChildren: AuthedRouteChildren = {
+  AuthedIndexRoute: AuthedIndexRoute,
+  AuthedPreviewIdRoute: AuthedPreviewIdRoute,
+  AuthedProjectIdRoute: AuthedProjectIdRoute,
+}
+
+const AuthedRouteWithChildren =
+  AuthedRoute._addFileChildren(AuthedRouteChildren)
 
 interface ApiChatRouteChildren {
   ApiChatCancelRoute: typeof ApiChatCancelRoute
@@ -290,12 +357,12 @@ const ApiProjectsRouteWithChildren = ApiProjectsRoute._addFileChildren(
 )
 
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  AuthedRoute: AuthedRouteWithChildren,
+  LoginRoute: LoginRoute,
   ApiChatRoute: ApiChatRouteWithChildren,
   ApiHealthRoute: ApiHealthRoute,
   ApiProjectsRoute: ApiProjectsRouteWithChildren,
-  PreviewIdRoute: PreviewIdRoute,
-  ProjectIdRoute: ProjectIdRoute,
+  ApiAuthSplatRoute: ApiAuthSplatRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

@@ -1,6 +1,14 @@
-import { createFileRoute, Link, notFound } from "@tanstack/react-router"
+import {
+  createFileRoute,
+  Link,
+  notFound,
+  redirect,
+} from "@tanstack/react-router"
 import { createServerFn } from "@tanstack/react-start"
-import { setResponseHeader } from "@tanstack/react-start/server"
+import {
+  getRequestHeaders,
+  setResponseHeader,
+} from "@tanstack/react-start/server"
 import {
   AlertCircleIcon,
   AppWindowIcon,
@@ -25,14 +33,14 @@ import {
   EmptyTitle,
 } from "@/components/ui/empty"
 import { Spinner } from "@/components/ui/spinner"
-import { isValidUuid } from "@/db/auth.server"
+import { getSessionFromHeaders } from "@/db/auth.server"
 import { getProjectPreview, VersionsServiceError } from "@/db/versions.server"
+import { isValidUuid, sanitizeRedirectPath } from "@/lib/utils"
 import { compileStandaloneApp } from "@/preview/compile.server"
 import { mountStandalonePreview } from "@/preview/standalone"
 
 const getPreviewData = createServerFn({ method: "GET" })
   .validator((data: { projectId: string; versionId?: string }) => {
-    setResponseHeader("Cache-Control", "no-store")
     if (
       typeof data?.projectId !== "string" ||
       !isValidUuid(data.projectId) ||
@@ -44,14 +52,30 @@ const getPreviewData = createServerFn({ method: "GET" })
     return data
   })
   .handler(async ({ data: { projectId, versionId } }) => {
-    const result = await getProjectPreview({ projectId, versionId }).catch(
-      (error) => {
-        if (error instanceof VersionsServiceError && error.statusCode === 404) {
-          throw notFound()
-        }
-        throw error
+    setResponseHeader("Cache-Control", "no-store")
+    const session = await getSessionFromHeaders(getRequestHeaders())
+    if (!session) {
+      throw redirect({
+        to: "/login",
+        search: {
+          redirect: sanitizeRedirectPath(
+            versionId
+              ? `/preview/${projectId}?versionId=${versionId}`
+              : `/preview/${projectId}`
+          ),
+        },
+      })
+    }
+    const result = await getProjectPreview({
+      userId: session.user.id,
+      projectId,
+      versionId,
+    }).catch((error) => {
+      if (error instanceof VersionsServiceError && error.statusCode === 404) {
+        throw notFound()
       }
-    )
+      throw error
+    })
     if (!result) throw notFound()
 
     const project = {
@@ -69,7 +93,7 @@ const getPreviewData = createServerFn({ method: "GET" })
     }
   })
 
-export const Route = createFileRoute("/preview/$id")({
+export const Route = createFileRoute("/_authed/preview/$id")({
   validateSearch: (search): { versionId?: string } => ({
     versionId:
       typeof search.versionId === "string"

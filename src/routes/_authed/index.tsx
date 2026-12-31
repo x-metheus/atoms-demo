@@ -2,10 +2,14 @@ import {
   createFileRoute,
   type HistoryState,
   Link,
+  redirect,
   useRouter,
 } from "@tanstack/react-router"
 import { createServerFn } from "@tanstack/react-start"
-import { setResponseHeader } from "@tanstack/react-start/server"
+import {
+  getRequestHeaders,
+  setResponseHeader,
+} from "@tanstack/react-start/server"
 import {
   AppWindowIcon,
   ArrowRightIcon,
@@ -27,6 +31,7 @@ import {
 } from "lucide-react"
 import { type CSSProperties, Fragment, useRef, useState } from "react"
 import { z } from "zod/mini"
+import { AccountMenu } from "@/components/auth/AccountMenu"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AlertDialog,
@@ -80,6 +85,7 @@ import {
   ItemTitle,
 } from "@/components/ui/item"
 import { Spinner } from "@/components/ui/spinner"
+import { getSessionFromHeaders } from "@/db/auth.server"
 import { listProjects } from "@/db/versions.server"
 import { isModelConfigured } from "@/lib/env.server"
 import type { ProjectSummary } from "@/types"
@@ -87,7 +93,12 @@ import type { ProjectSummary } from "@/types"
 const getHomeData = createServerFn({ method: "GET" }).handler(async () => {
   setResponseHeader("Cache-Control", "no-store")
 
-  const result = await listProjects({ limit: 20 }).catch(() => null)
+  const session = await getSessionFromHeaders(getRequestHeaders())
+  if (!session) throw redirect({ to: "/login" })
+  const result = await listProjects({
+    userId: session.user.id,
+    limit: 20,
+  }).catch(() => null)
 
   return {
     projects: result?.projects ?? [],
@@ -96,7 +107,7 @@ const getHomeData = createServerFn({ method: "GET" }).handler(async () => {
   }
 })
 
-export const Route = createFileRoute("/")({
+export const Route = createFileRoute("/_authed/")({
   loader: () => getHomeData(),
   gcTime: 0,
   component: HomePage,
@@ -153,6 +164,7 @@ function storePendingPrompt(
 }
 
 function HomePage() {
+  const { user } = Route.useRouteContext()
   const { projects, modelConfigured, dbAvailable } = Route.useLoaderData()
   const navigate = Route.useNavigate()
   const promptRef = useRef<HTMLTextAreaElement>(null)
@@ -176,6 +188,10 @@ function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       })
+      if (response.status === 401) {
+        window.location.assign("/login?redirect=/")
+        return
+      }
       if (!response.ok) {
         setError(
           response.status === 503
@@ -204,6 +220,7 @@ function HomePage() {
           <AtomIcon aria-hidden="true" />
           Atoms Demo
         </span>
+        <AccountMenu user={user} />
       </header>
 
       <main className="flex flex-col gap-10 pb-10">
@@ -374,7 +391,10 @@ function ProjectActions({
       const response = await fetch(`/api/projects/${project.id}`, {
         method: "DELETE",
       })
-      // Another visitor may already have deleted this shared project.
+      if (response.status === 401) {
+        window.location.assign("/login?redirect=/")
+        return
+      }
       if (!response.ok && response.status !== 404) {
         setError(
           response.status === 429
@@ -467,8 +487,7 @@ function ProjectActions({
               删除项目「{project.title}」？
             </AlertDialogTitle>
             <AlertDialogDescription>
-              该项目更新于 {updated}
-              。删除后，所有访客都将无法访问项目、对话和历史版本。应用内无法撤销。
+              {`该项目更新于 ${updated}。删除后将无法再访问此项目、对话和历史版本。应用内无法撤销。`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && (

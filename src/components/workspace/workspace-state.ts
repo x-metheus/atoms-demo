@@ -143,6 +143,7 @@ const cancelSchema = z.object({
 const conflictMessage =
   "项目版本已更新，已丢弃过期的修改。请刷新页面后重新选择。"
 const disconnectedMessage = "无法确认本轮请求的结果，请检查网络并刷新页面。"
+const unauthorizedMessage = "登录状态已过期，请重新登录。"
 
 type WorkspaceState = {
   messages: PublicMessage[]
@@ -222,7 +223,8 @@ function failureMessage(message?: PublicMessage) {
 export function createWorkspaceController(
   { detail, modelConfigured }: WorkspaceData,
   promotionRef: { current: PreviewPromotionHandle | null },
-  fetcher: typeof fetch = fetch
+  fetcher: typeof fetch = fetch,
+  options?: { onUnauthorized?: () => void }
 ) {
   const projectId = detail.project.id
   const projectUrl = `/api/projects/${projectId}`
@@ -325,6 +327,12 @@ export function createWorkspaceController(
     })
   }
 
+  function handleUnauthorized(turn: Turn) {
+    if (active !== turn) return
+    finish(turn, "failed", unauthorizedMessage)
+    options?.onUnauthorized?.()
+  }
+
   function post(turn: Turn, url: string, body: object) {
     return fetcher(url, {
       method: "POST",
@@ -343,6 +351,7 @@ export function createWorkspaceController(
       : projectUrl
     const { signal } = turn.controller
     const response = await fetcher(url, { signal, cache: "no-store" })
+    if (response.status === 401) return handleUnauthorized(turn)
     if (!response.ok) throw new Error(disconnectedMessage)
     const data: ProjectDetailResponse = await response.json()
     signal.throwIfAborted()
@@ -374,7 +383,7 @@ export function createWorkspaceController(
     })
     try {
       const data = await getDetail(turn)
-      if (active !== turn) return
+      if (!data || active !== turn) return
       turn.stream = { ...turn.stream, messages: data.messages }
       update({
         versions: data.versions,
@@ -442,6 +451,7 @@ export function createWorkspaceController(
       detail?.version?.id === versionId
         ? detail
         : await getDetail(turn, { versionId })
+    if (!data) return
     if (data.version?.id !== versionId) throw new Error(disconnectedMessage)
     await activateSaved(turn, versionId, data.version.files, data)
   }
@@ -527,7 +537,7 @@ export function createWorkspaceController(
     if (active !== turn) return
     try {
       const data = await getDetail(turn, { requestId: turn.stream.requestId })
-      if (active !== turn) return
+      if (!data || active !== turn) return
       if (data.requestStatus?.requestId !== turn.stream.requestId)
         throw new Error(disconnectedMessage)
       const { origin } = recoveryOriginSchema.parse(data.requestStatus)
@@ -556,6 +566,7 @@ export function createWorkspaceController(
         repair ? "/api/chat/repair" : "/api/chat",
         body
       )
+      if (response.status === 401) return handleUnauthorized(turn)
       const result = await consumeChatResponse(response, meta, (event) => {
         if (!streaming()) return
         turn.stream = mergeChatStreamEvent(turn.stream, event)
@@ -660,6 +671,7 @@ export function createWorkspaceController(
     const turn = begin(request.requestId, state.messages, "pending", "restore")
     try {
       const response = await post(turn, `${projectUrl}/restore`, request)
+      if (response.status === 401) return handleUnauthorized(turn)
       if (response.status === 409) return discardAndRefresh(turn)
       if (!response.ok) {
         finish(turn, "failed", "无法恢复历史版本，已保留当前版本。")
@@ -708,7 +720,7 @@ export function createWorkspaceController(
         const query = planSaveRetryAction(undefined, retry)
         if (query.action !== "query-status") return
         const data = await getDetail(turn, { requestId: query.requestId })
-        if (active !== turn) return
+        if (!data || active !== turn) return
         const action = planSaveRetryAction(data.requestStatus ?? null, retry)
         if (action.action === "load-version")
           return await loadSaved(turn, action.versionId)
@@ -734,6 +746,7 @@ export function createWorkspaceController(
         outcome: "ready",
       })
       if (active !== turn) return
+      if (response.status === 401) return handleUnauthorized(turn)
       if (response.status === 409) return discardAndRefresh(turn)
       if (response.status >= 500) throw new Error(disconnectedMessage)
       if (!response.ok) {
@@ -772,6 +785,7 @@ export function createWorkspaceController(
         ...ref,
         outcome: "failed",
       })
+      if (response.status === 401) return handleUnauthorized(turn)
       if (response.status === 409) return discardAndRefresh(turn)
       if (!response.ok) throw new Error(disconnectedMessage)
     } catch {
@@ -798,6 +812,7 @@ export function createWorkspaceController(
         projectId,
         requestId,
       })
+      if (response.status === 401) return handleUnauthorized(turn)
       if (!response.ok) throw new Error(disconnectedMessage)
       const data = cancelSchema.parse(await response.json())
       if (active !== turn) return
