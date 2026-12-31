@@ -45,6 +45,27 @@ function summarize(history: PublicMessage[]) {
   })
 }
 
+function componentParamNames(originalSource: string): string[] {
+  const { program } = parseSync("App.jsx", originalSource, {
+    lang: "jsx",
+    sourceType: "unambiguous",
+  })
+  const fn = program.body[0]
+  if (fn?.type !== "FunctionDeclaration") return []
+  const first = fn.params[0]
+  const parameter = first?.type === "AssignmentPattern" ? first.left : first
+  if (parameter?.type === "ObjectPattern") {
+    return parameter.properties.flatMap((prop) =>
+      prop.type === "Property" &&
+      !prop.computed &&
+      prop.key.type === "Identifier"
+        ? [prop.key.name]
+        : []
+    )
+  }
+  return parameter?.type === "Identifier" ? [parameter.name] : []
+}
+
 export function buildDecisionPrompt(
   message: string,
   history: PublicMessage[],
@@ -58,6 +79,9 @@ export function buildDecisionPrompt(
       selection.kind === "component"
         ? selection.componentName
         : /^<([\w-]+)/.exec(selection.originalSource)?.[1],
+    ...(selection.kind === "component"
+      ? { props: componentParamNames(selection.originalSource) }
+      : {}),
   }
   return JSON.stringify({
     message,
