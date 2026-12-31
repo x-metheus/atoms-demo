@@ -6,11 +6,14 @@
 
 ## 本地运行
 
-准备 **Node.js 24+** 和 **Bun 1.5.0**。使用 Bun 安装依赖和运行脚本，测试由 Node.js 执行。依赖版本以 `bun.lock` 为准。
+准备 **Node.js 24+** 和 **Bun 1.5.0**（仓库根目录的 [`mise.toml`](mise.toml) 已固定工具版本并托管常用 `bun` 命令）。使用 Bun 安装依赖和运行脚本，测试由 Node.js 执行。依赖版本以 `bun.lock` 为准。
 
 ```bash
-bun install --frozen-lockfile
+mise install
+mise run install
 ```
+
+也可直接运行 `bun install --frozen-lockfile`。
 
 ### 连接 Neon PostgreSQL
 
@@ -34,26 +37,35 @@ bun install --frozen-lockfile
 首次启动前将仓库内的 [迁移](drizzle/) 应用到开发库。已有迁移可直接执行。
 
 ```bash
-bun run db:migrate
-bun run dev
+mise run db:migrate
+mise run dev
 ```
 
 访问 [本地首页](http://localhost:3000/) 和 [健康检查](http://localhost:3000/api/health)。数据库连通时 `db` 为 `connected`。`unconfigured` 表示缺少运行时连接，`error` 表示连接检查失败。健康检查只验证连接，仍需确认迁移成功。
 
-修改 `src/db/schema.ts` 后运行 `bun run db:generate`，审阅并提交 `drizzle/` 的变更。对每个目标环境单独运行 `bun run db:migrate`，包括新建的预览分支。迁移独立于应用构建。
+修改 `src/db/schema.ts` 后运行 `mise run db:generate`（或 `bun run db:generate`），审阅并提交 `drizzle/` 的变更。对每个目标环境单独运行 `mise run db:migrate`（或 `bun run db:migrate`），包括新建的预览分支。迁移独立于应用构建。
 
 ### 构建和检查
 
-| 命令 | 用途 |
-| --- | --- |
-| `bun run dev` | 先构建预览运行时，再启动 Vite 开发服务 |
-| `bun run build:preview` | 单独打包沙箱引导脚本，修改运行时或点选逻辑后使用 |
-| `bun run build` | 先构建预览运行时，再构建客户端和 Nitro 服务端 |
-| `bun run preview` | 本地预览生产构建，需提供生产模式所需的服务端变量 |
-| `bun run check:write` | 用 Biome 格式化并应用安全修复 |
-| `bun run typecheck` | 运行 TypeScript 类型检查 |
-| `bun run check` | 检查格式、导入顺序和代码规则 |
-| `bun run test` | 运行 Node.js 测试套件，使用 Node 的模块加载钩子 |
+所有项目脚本已同步映射到 [`mise.toml`](mise.toml) 任务，可通过 `mise tasks` 查看，或等价使用 `bun run <script>`：
+
+| Mise 命令 | Bun 命令 | 用途 |
+| --- | --- | --- |
+| `mise run install` | `bun install --frozen-lockfile` | 按锁文件安装依赖 |
+| `mise run dev` | `bun run dev` | 先构建预览运行时，再启动 Vite 开发服务 |
+| `mise run generate-routes` | `bun run generate-routes` | 重新生成 TanStack Router 路由树 |
+| `mise run build:preview` | `bun run build:preview` | 单独打包沙箱引导脚本，修改运行时或点选逻辑后使用 |
+| `mise run build` | `bun run build` | 先构建预览运行时，再构建客户端和 Nitro 服务端 |
+| `mise run preview` | `bun run preview` | 本地预览生产构建，需提供生产模式所需的服务端变量 |
+| `mise run db:generate` | `bun run db:generate` | 生成 Drizzle 迁移文件 |
+| `mise run db:migrate` | `bun run db:migrate` | 执行 Drizzle 数据库迁移 |
+| `mise run lint` | `bun run lint` | 运行 Biome 静态检查 |
+| `mise run format` | `bun run format` | 使用 Biome 格式化代码 |
+| `mise run check:write` | `bun run check:write` | 用 Biome 格式化并应用安全修复 |
+| `mise run typecheck` | `bun run typecheck` | 运行 TypeScript 类型检查 |
+| `mise run check` | `bun run check` | 检查格式、导入顺序和代码规则 |
+| `mise run verify` | — | 依次执行 `check:write`、`typecheck` 与 `check` |
+| `mise run test` | `bun run test` | 运行 Node.js 测试套件，使用 Node 的模块加载钩子 |
 
 ## 体验方式
 

@@ -1,0 +1,69 @@
+[tools]
+bun = "1.5.0"
+node = "26"
+
+[tasks.install]
+description = "Install dependencies with frozen lockfile"
+run = "bun install --frozen-lockfile"
+
+[tasks.dev]
+description = "Build preview runtime and start Vite dev server"
+raw = true
+run = "bun run dev"
+
+[tasks.generate-routes]
+description = "Regenerate TanStack Router route tree"
+run = "bun run generate-routes"
+
+[tasks."build:preview"]
+description = "Build sandbox preview runtime bundle"
+run = "bun run build:preview"
+
+[tasks.build]
+description = "Build preview runtime, client, and Nitro server"
+run = "bun run build"
+
+[tasks.preview]
+description = "Preview production build locally"
+raw = true
+run = "bun run preview"
+
+[tasks."db:generate"]
+description = "Generate Drizzle database migrations"
+run = "bun run db:generate"
+
+[tasks."db:migrate"]
+description = "Apply Drizzle database migrations"
+run = "bun run db:migrate"
+
+[tasks.test]
+description = "Run Node.js test suite"
+run = "bun run test"
+
+[tasks.lint]
+description = "Run Biome linter"
+run = "bun run lint"
+
+[tasks.format]
+description = "Format codebase with Biome"
+run = "bun run format"
+
+[tasks.check]
+description = "Run Biome check (format, imports, lint)"
+run = "bun run check"
+
+[tasks."check:write"]
+description = "Run Biome check and apply safe fixes"
+run = "bun run check:write"
+
+[tasks.typecheck]
+description = "Run TypeScript typecheck"
+run = "bun run typecheck"
+
+[tasks.verify]
+description = "Run Biome fix, TypeScript typecheck, and Biome check"
+run = [
+  { task = "check:write" },
+  { task = "typecheck" },
+  { task = "check" },
+]
