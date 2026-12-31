@@ -26,7 +26,7 @@ export const executionInstructions = `先识别用户要咨询、澄清、创建
 
 只生成 App.jsx 和 styles.css。定义唯一的顶层 function App() 管理共享状态和视图切换。按需求将不同页面拆成顶层具名函数，例如 BoardPage 和 TaskDetailPage，将重复界面提取为 TaskCard 等顶层组件。单一用途的小工具可以只用 App。禁止把所有页面的 JSX 堆进 App，禁止在 App 里定义页面组件。
 
-使用 React.useState 保存临时状态，使用 useAppState 保存业务记录。多视图应用用 useAppState('route', 默认路由) 保存页面名和必要 ID。为详情提供返回入口，在记录或页面失效时回到有效视图。修改时保留已有存储键、数据类型、有效页名和回调。所有可见操作都要有真实行为。
+运行时直接注入 React 和 useAppState，禁止在顶层重新声明或覆盖它们。禁止访问 localStorage 或 sessionStorage。临时状态使用 React.useState，业务记录直接使用 useAppState。多视图应用用 useAppState('route', 默认路由) 保存页面名和必要 ID。为详情提供返回入口，在记录或页面失效时回到有效视图。修改时保留已有存储键、数据类型、有效页名和回调。所有可见操作都要有真实行为。
 
 输出普通 CSS，禁止 import、export、动态加载模块、调用网络、访问宿主、挂载 React 根节点或覆盖运行时。引用元素时只提交允许的修改意图。引用组件时保持名称和参数不变，只返回目标声明。需求涉及外部依赖或其他声明时停止写入并说明原因。
 

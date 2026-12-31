@@ -175,9 +175,14 @@ function findAttribute(
   return null
 }
 
+interface DeclaredIdentifier {
+  name: string
+  start: number
+}
+
 function collectPatternIdentifiers(
   node: Node,
-  out: Array<{ name: string; start: number }>
+  out: Array<DeclaredIdentifier>
 ): void {
   if (node.type === "Identifier") {
     out.push({ name: node.name, start: node.start })
@@ -296,25 +301,50 @@ export function validateAstConstraints(
     return state.reservedAttrError
   }
 
-  // Validate top-level App function declaration (must exist once and be FunctionDeclaration)
+  function checkRuntimeBinding({
+    name,
+    start,
+  }: DeclaredIdentifier): Diagnostic | null {
+    if (name !== "React" && name !== "useAppState") {
+      return null
+    }
+    return makeTransformDiagnostic(
+      source,
+      start,
+      `React 和 useAppState 由运行时注入，禁止在顶层重新声明 ${name}。请直接使用 useAppState 保存数据，不要访问 localStorage 或 sessionStorage。`
+    )
+  }
+
+  // Check top-level bindings, including names introduced by destructuring.
   const appFnDecls: Array<OxcFunction> = []
   const appOtherDecls: Array<{ kind: string; start: number }> = []
 
   for (const stmt of program.body) {
-    if (stmt.type === "FunctionDeclaration" && stmt.id?.name === "App") {
-      appFnDecls.push(stmt)
+    if (
+      stmt.type === "FunctionDeclaration" ||
+      stmt.type === "ClassDeclaration"
+    ) {
+      if (!stmt.id) continue
+      const error = checkRuntimeBinding(stmt.id)
+      if (error) return error
+      if (stmt.id.name !== "App") continue
+      if (stmt.type === "FunctionDeclaration") {
+        appFnDecls.push(stmt)
+      } else {
+        appOtherDecls.push({ kind: "class", start: stmt.start })
+      }
     } else if (stmt.type === "VariableDeclaration") {
       for (const decl of stmt.declarations) {
-        const ids: Array<{ name: string; start: number }> = []
+        const ids: Array<DeclaredIdentifier> = []
         collectPatternIdentifiers(decl.id, ids)
         for (const id of ids) {
+          const error = checkRuntimeBinding(id)
+          if (error) return error
           if (id.name === "App") {
             appOtherDecls.push({ kind: stmt.kind, start: decl.start })
           }
         }
       }
-    } else if (stmt.type === "ClassDeclaration" && stmt.id?.name === "App") {
-      appOtherDecls.push({ kind: "class", start: stmt.start })
     }
   }
 

@@ -1062,6 +1062,32 @@ test("verifySelectionOnServer rejects stale sourceKey, tampered bounds, unconfir
   assert.equal(sizeCheck.ok, false)
 })
 
+test("AST and full app validation reject top-level React and useAppState declarations", () => {
+  for (const declaration of [
+    "function useAppState() {}",
+    "const useAppState = () => []",
+    "let { React } = libraries",
+    "class useAppState {}",
+    "var first = 1, [{ library: React }] = modules",
+  ]) {
+    const source = `${declaration}\nfunction App() { return <main /> }`
+    const files = { "App.jsx": source, "styles.css": "" }
+    const { program } = parseSync("App.jsx", source)
+    const diagnostic = validateAstConstraints(program, source)
+    assert.equal(diagnostic?.code, "JSX_TRANSFORM", declaration)
+    assert.equal(diagnostic.column, declaration.search(/React|useAppState/) + 1)
+    assert.match(diagnostic.message, /React.*useAppState.*运行时.*localStorage/)
+    assert.deepEqual(validateFullAppFiles(files), { ok: false, diagnostic })
+  }
+
+  const valid = validateFullAppFiles({
+    "App.jsx": `const { React: library } = libraries
+      function App() { const useAppState = library.hook; return <main /> }`,
+    "styles.css": "",
+  })
+  assert.equal(valid.ok, true)
+})
+
 test("verifyAndApplyComponentPatch accepts valid BoardPage replacement and rejects invalid mutations", () => {
   const inst = parseAndInstrument(BOARD_APP_JSX, "v1", {
     includeComponents: true,

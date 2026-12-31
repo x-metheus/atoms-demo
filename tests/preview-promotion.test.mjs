@@ -4,9 +4,8 @@ import { existsSync, readFileSync } from "node:fs"
 import { createRequire, registerHooks } from "node:module"
 import test from "node:test"
 import { setImmediate } from "node:timers/promises"
-import { parseSync } from "oxc-parser"
+import { parseSync, Visitor } from "oxc-parser"
 import { transformSync } from "oxc-transform"
-import { instrumentProgram } from "../src/preview/instrument.ts"
 import { createAppStateStorage } from "../src/preview/storage.ts"
 
 // Load the real stage controller and its Vite imports in Node, without a DOM.
@@ -45,10 +44,18 @@ const hooks = registerHooks({
     return next(url, context)
   },
 })
-const { createPreviewSession } = createRequire(import.meta.url)(
-  "../src/components/workspace/PreviewStage.tsx"
-)
+const require = createRequire(import.meta.url)
+const {
+  createPreviewSession,
+} = require("../src/components/workspace/PreviewStage.tsx")
+const { buildTrustedSrcDoc } = require("../src/preview/bridge.ts")
 hooks.deregister()
+
+// Use the real synchronous compile handler. The mock worker controls warmup.
+const compilerScope = { postMessage() {} }
+globalThis.self = compilerScope
+require("../src/preview/compiler.worker.ts")
+delete globalThis.self
 
 const files = {
   "App.jsx":
@@ -111,28 +118,8 @@ function setup(
       this.terminated = true
     }
     postMessage(request) {
-      const { source, sourceKey, id, previewId, candidateRef } = request
-      const { program } = parseSync("App.jsx", source)
-      const result = instrumentProgram(program, source, sourceKey, request)
-      const { code, map } = transformSync("App.jsx", result.code, {
-        jsx: { runtime: "classic" },
-        target: "es2020",
-        sourcemap: true,
-      })
-      this.onmessage({
-        data: {
-          type: "compiler:result",
-          id,
-          previewId,
-          candidateRef,
-          js: code,
-          map,
-          instrumentedCode: result.code,
-          elementIndex: result.elementIndex,
-          componentIndex: result.componentIndex,
-          durationMs: 1,
-        },
-      })
+      compilerScope.postMessage = (data) => this.onmessage({ data })
+      compilerScope.onmessage({ data: request })
     }
   }
   const events = []
@@ -216,6 +203,51 @@ async function connect(t, frame, ready = true) {
   }
   return { send, receive, flush, mount, bridge: frame.bridge }
 }
+
+test("both preview sandboxes allow submit events while CSP blocks form navigation and connections", () => {
+  for (const path of [
+    "components/workspace/PreviewStage.tsx",
+    "routes/_authed/preview.$id.tsx",
+  ]) {
+    const source = readFileSync(new URL(path, root), "utf8")
+    const { program, errors } = parseSync(path, source)
+    assert.deepEqual(errors, [])
+    const frames = []
+    new Visitor({
+      JSXOpeningElement(node) {
+        if (node.name.name === "iframe") frames.push(node)
+      },
+    }).visit(program)
+    assert.ok(frames.length > 0, path)
+    for (const frame of frames) {
+      const attrs = Object.fromEntries(
+        frame.attributes.map(({ name, value }) => [name.name, value?.value])
+      )
+      assert.equal(attrs.sandbox, "allow-scripts allow-forms", path)
+      assert.equal(attrs.referrerPolicy, "no-referrer", path)
+    }
+  }
+  const { csp } = buildTrustedSrcDoc("", "forms")
+  const directives = csp.split(";").map((part) => part.trim())
+  assert.ok(directives.includes("form-action 'none'"))
+  assert.ok(directives.includes("connect-src 'none'"))
+})
+
+test("the workspace compiler reports a redeclared useAppState for candidate repair", async (t) => {
+  const stage = setup(t, {
+    candidateFiles: {
+      ...files,
+      "App.jsx": `function useAppState() {}\n${files["App.jsx"]}`,
+    },
+  })
+  await setImmediate()
+  assert.equal(stage.view.candidate, undefined)
+  const [type, candidateRef, diagnostic] = stage.events.at(-1)
+  assert.equal(type, "code")
+  assert.deepEqual(candidateRef, ref)
+  assert.equal(diagnostic.code, "JSX_TRANSFORM")
+  assert.match(diagnostic.message, /useAppState/)
+})
 
 test("freeze blocks late writes, promotion checks the latest revision and rebinds template selections", async (t) => {
   const stage = setup(t)
