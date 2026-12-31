@@ -230,7 +230,7 @@ function PreviewFrame({
         <iframe
           ref={iframeRef}
           title={title}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-forms"
           referrerPolicy="no-referrer"
           srcDoc={srcDoc}
           className="block size-full border-0"

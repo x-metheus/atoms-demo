@@ -7,7 +7,7 @@ import test from "node:test"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import vm from "node:vm"
 import { parseSync as nativeParseSync } from "oxc-parser"
-import { parseSync as wasmParseSync } from "oxc-parser/src-js/wasm"
+import { wrap } from "oxc-parser/src-js/wrap"
 import { transformSync as nativeTransformSync } from "oxc-transform"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -17,6 +17,10 @@ const require = createRequire(import.meta.url)
 // Enable importing Vite-style `?raw` assets and extensionless `.ts` modules in Node tests.
 registerHooks({
   resolve(specifier, context, nextResolve) {
+    // Match Vite's resolve.dedupe for the worker and its WASI dependencies.
+    if (specifier === "@emnapi/core" || specifier === "@emnapi/runtime") {
+      return nextResolve(specifier, { ...context, parentURL: import.meta.url })
+    }
     if (specifier.endsWith("?raw") && context.parentURL) {
       const cleanSpec = specifier.slice(0, -4)
       const parentDir = path.dirname(fileURLToPath(context.parentURL))
@@ -73,6 +77,8 @@ registerHooks({
   },
 })
 
+const { createInstance: createWasmParser } = require("oxc-parser/workerd")
+const { createInstance: createWasmTransform } = require("oxc-transform/workerd")
 const bridgeModule = await import("../src/preview/bridge.ts")
 const storageModule = await import("../src/preview/storage.ts")
 const compilerModule = await import("../src/preview/compiler.ts")
@@ -271,8 +277,16 @@ test("buildTrustedSrcDoc matches Node SHA-256 exactly, enforces strict CSP, esca
   }
 })
 
-test("oxc-parser + oxc-transform native vs wasm32-wasip1 UTF-16 offset parity on Chinese + Emoji + CRLF + duplicate buttons", () => {
-  const wasmTransform = require("@oxc-transform/binding-wasm32-wasip1")
+test("oxc-parser + oxc-transform native vs wasm32-wasip1 UTF-16 offset parity on Chinese + Emoji + CRLF + duplicate buttons", async (t) => {
+  // Oxc's deferred loaders use the browser's JS WASI implementation and accept local binaries.
+  const parser = await createWasmParser(
+    WebAssembly.compile(fs.readFileSync(require.resolve("oxc-parser/wasm")))
+  )
+  t.after(() => parser.dispose())
+  const transform = await createWasmTransform(
+    WebAssembly.compile(fs.readFileSync(require.resolve("oxc-transform/wasm")))
+  )
+  t.after(() => transform.dispose())
 
   const fixture = [
     "function TaskCard({ count }) {",
@@ -294,7 +308,7 @@ test("oxc-parser + oxc-transform native vs wasm32-wasip1 UTF-16 offset parity on
   assert.equal(fixture.includes("\r\n"), true)
 
   const nativeParsed = nativeParseSync("App.jsx", fixture)
-  const wasmParsed = wasmParseSync("App.jsx", fixture)
+  const wasmParsed = wrap(parser.exports.parseSync("App.jsx", fixture))
 
   assert.equal(nativeParsed.errors.length, 0)
   assert.equal(wasmParsed.errors.length, 0)
@@ -325,7 +339,11 @@ test("oxc-parser + oxc-transform native vs wasm32-wasip1 UTF-16 offset parity on
     sourcemap: true,
   }
   const nativeOut = nativeTransformSync("App.jsx", fixture, transformOpts)
-  const wasmOut = wasmTransform.transformSync("App.jsx", fixture, transformOpts)
+  const wasmOut = transform.exports.transformSync(
+    "App.jsx",
+    fixture,
+    transformOpts
+  )
 
   assert.equal(nativeOut.errors.length, 0)
   assert.equal(wasmOut.errors.length, 0)

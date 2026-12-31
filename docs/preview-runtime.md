@@ -7,6 +7,8 @@ Authoritative modules: `src/preview/*`, `src/types/preview.ts`, `vite.preview.co
 - **Shared pure instrumentation**: `src/preview/instrument.ts` runs in both the browser Oxc WASM worker and Node server validation (`src/editor/validation.ts`). Keep it pure and DOM-free.
 - **Generated runtime bundle**: After editing `src/preview/runtime.ts` or `src/preview/inspector.ts`, rebuild `src/preview/generated/preview-runtime.iife.js` via `bun run build:preview`. Never hand-edit the generated file.
 - **CSP & sandbox isolation**: `src/preview/bridge.ts` hashes the bundled runtime IIFE with SHA-256 for `script-src` and executes user code via an intra-frame Blob IIFE. Never interpolate user code into `srcDoc`.
+  - Both previews use `sandbox="allow-scripts allow-forms"` so React `onSubmit` handlers receive submit events. CSP `form-action 'none'` blocks form navigation and `connect-src 'none'` blocks network connections.
+- The runtime injects `React` and `useAppState`. All compilation and validation paths reject top-level redeclarations of either name with `JSX_TRANSFORM`.
 - **Lifecycle & state persistence**: Frames transition `preparing -> candidate -> active -> disposed`.
   - Block `localStorage` (`app-state:<projectId>:<key>`) writes while `candidate` or `disposed`.
   - Complete `state-sync` / `sync-ack` before promoting `candidate` to `active`.

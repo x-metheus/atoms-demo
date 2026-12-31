@@ -684,7 +684,7 @@ export function PreviewStage(props: PreviewStageProps) {
               title={hidden ? "候选预览" : "应用预览"}
               aria-hidden={hidden}
               inert={hidden}
-              sandbox="allow-scripts"
+              sandbox="allow-scripts allow-forms"
               referrerPolicy="no-referrer"
               srcDoc={frame.srcDoc}
               className={cn(

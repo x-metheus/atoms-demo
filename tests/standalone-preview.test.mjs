@@ -98,6 +98,9 @@ test("standalone compiler rejects invalid files without caching failures", () =>
     { "App.jsx": "function App() { return <div> }" },
     { "App.jsx": `import React from 'react'; ${files["App.jsx"]}` },
     { "App.jsx": `export ${files["App.jsx"]}` },
+    {
+      "App.jsx": `function useAppState(key, initial) { return React.useState(initial) }\n${files["App.jsx"]}`,
+    },
     { "App.jsx": `function Wrapper() { ${files["App.jsx"]} }` },
     { "App.jsx": "function App() { return <div data-node='a' /> }" },
     // Each file fits on its own. Together they exceed 128 KiB in UTF-8.
