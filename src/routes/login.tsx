@@ -23,7 +23,11 @@ import {
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { authClient } from "@/lib/auth-client"
+import {
+  authClient,
+  authErrorMessage,
+  authUnavailableMessage,
+} from "@/lib/auth-client"
 import { getAuthState } from "@/lib/auth-fn"
 import { sanitizeRedirectPath } from "@/lib/utils"
 
@@ -43,32 +47,10 @@ export const Route = createFileRoute("/login")({
   component: LoginPage,
 })
 
-const unavailableMessage =
-  "登录服务暂时不可用，请检查数据库与认证配置后刷新页面。"
-
-function authErrorMessage(code?: string) {
-  switch (code) {
-    case "INVALID_EMAIL_OR_PASSWORD":
-      return "邮箱或密码不正确。"
-    case "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL":
-    case "USER_ALREADY_EXISTS":
-      return "该邮箱已注册，请直接登录或使用其他邮箱。"
-    case "PASSWORD_TOO_SHORT":
-      return "密码至少 8 位。"
-    case "PASSWORD_TOO_LONG":
-      return "密码过长，请使用更短的密码。"
-    case "INVALID_EMAIL":
-      return "请输入有效的邮箱地址。"
-    case "SERVICE_UNAVAILABLE":
-      return unavailableMessage
-    default:
-      return "操作失败，请稍后重试。"
-  }
-}
-
 function LoginPage() {
   const { authAvailable } = Route.useRouteContext()
   const { redirect } = Route.useSearch()
+  const [mode, setMode] = useState<"login" | "register">("login")
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const disabled = submitting || !authAvailable
@@ -97,18 +79,18 @@ function LoginPage() {
         window.location.assign(redirect)
         return
       }
-      setError(authErrorMessage(result.error.code))
+      setError(authErrorMessage(result.error))
     } catch {
       setError("无法连接登录服务，请检查网络后重试。")
     }
     setSubmitting(false)
   }
 
-  function renderPanel(mode: "login" | "register") {
-    const register = mode === "register"
+  function renderPanel(panel: typeof mode) {
+    const register = panel === "register"
     const action = register ? "注册" : "登录"
     return (
-      <TabsContent value={mode}>
+      <TabsContent value={panel}>
         <form
           method="post"
           onSubmit={(event) => {
@@ -131,9 +113,9 @@ function LoginPage() {
               </Field>
             )}
             <Field data-disabled={disabled}>
-              <FieldLabel htmlFor={`${mode}-email`}>邮箱</FieldLabel>
+              <FieldLabel htmlFor={`${panel}-email`}>邮箱</FieldLabel>
               <Input
-                id={`${mode}-email`}
+                id={`${panel}-email`}
                 name="email"
                 type="email"
                 autoComplete="email"
@@ -142,9 +124,9 @@ function LoginPage() {
               />
             </Field>
             <Field data-disabled={disabled}>
-              <FieldLabel htmlFor={`${mode}-password`}>密码</FieldLabel>
+              <FieldLabel htmlFor={`${panel}-password`}>密码</FieldLabel>
               <Input
-                id={`${mode}-password`}
+                id={`${panel}-password`}
                 name="password"
                 type="password"
                 autoComplete={register ? "new-password" : "current-password"}
@@ -195,19 +177,30 @@ function LoginPage() {
             <Alert variant="destructive">
               <DatabaseZapIcon />
               <AlertTitle>暂时无法登录或注册</AlertTitle>
-              <AlertDescription>{unavailableMessage}</AlertDescription>
+              <AlertDescription>{authUnavailableMessage}</AlertDescription>
             </Alert>
           )}
           <Tabs
-            defaultValue="login"
-            onValueChange={() => setError(null)}
+            value={mode}
+            onValueChange={(next) => {
+              if (!submitting && (next === "login" || next === "register")) {
+                setMode(next)
+                setError(null)
+              }
+            }}
             className="gap-5"
           >
             <TabsList className="w-full" aria-label="账户操作">
-              <TabsTrigger value="login" disabled={submitting}>
+              <TabsTrigger
+                value="login"
+                disabled={submitting && mode !== "login"}
+              >
                 登录
               </TabsTrigger>
-              <TabsTrigger value="register" disabled={submitting}>
+              <TabsTrigger
+                value="register"
+                disabled={submitting && mode !== "register"}
+              >
                 注册
               </TabsTrigger>
             </TabsList>

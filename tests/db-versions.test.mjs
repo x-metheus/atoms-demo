@@ -25,6 +25,7 @@ import {
   toPublicMessage,
   VersionsServiceError,
 } from "../src/db/versions.server.ts"
+import { authErrorMessage } from "../src/lib/auth-client.ts"
 import { isValidUuid, sanitizeRedirectPath } from "../src/lib/utils.ts"
 import { GENERATED_BOARD } from "./fixtures/generated-board.ts"
 
@@ -372,6 +373,34 @@ describe("route parameters", () => {
     ]) {
       assert.equal(sanitizeRedirectPath(value), "/")
     }
+  })
+})
+
+describe("authErrorMessage", () => {
+  it("recognizes an unavailable service by code or HTTP status alone", () => {
+    const unavailable = "登录服务暂时不可用，请检查数据库与认证配置后刷新页面。"
+    assert.equal(
+      authErrorMessage({ status: 400, code: "SERVICE_UNAVAILABLE" }),
+      unavailable
+    )
+    assert.equal(authErrorMessage({ status: 503 }), unavailable)
+  })
+
+  it("distinguishes invalid credentials, duplicate accounts and unknown errors", () => {
+    assert.equal(
+      authErrorMessage({ status: 401, code: "INVALID_EMAIL_OR_PASSWORD" }),
+      "邮箱或密码不正确。"
+    )
+    for (const code of [
+      "USER_ALREADY_EXISTS",
+      "USER_ALREADY_EXISTS_USE_ANOTHER_EMAIL",
+    ]) {
+      assert.equal(
+        authErrorMessage({ status: 422, code }),
+        "该邮箱已注册，请直接登录或使用其他邮箱。"
+      )
+    }
+    assert.equal(authErrorMessage({ status: 400 }), "操作失败，请稍后重试。")
   })
 })
 
