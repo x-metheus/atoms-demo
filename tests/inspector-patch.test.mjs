@@ -273,6 +273,22 @@ test("acceptance flow #1: bind「添加备注」, style + plus icon, idempotent 
       prefixIcon: "plus",
     }
   )
+  // Canonical style key order must survive PostgreSQL jsonb key reordering
+  const reorderedStep1 = verifyAndApplyElementPatch(
+    BOARD_APP_JSX,
+    version1,
+    verified.target,
+    {
+      type: "style",
+      styles: {
+        color: "#ffffff",
+        borderRadius: 12,
+        backgroundColor: "#000000",
+      },
+      prefixIcon: "plus",
+    }
+  )
+  assert.equal(reorderedStep1.replacementJsx, step1.replacementJsx)
   const plusMatches =
     step2.replacementJsx.match(/data-atoms-icon="plus"/g) ?? []
   assert.equal(plusMatches.length, 1)

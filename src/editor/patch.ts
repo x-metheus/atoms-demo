@@ -137,10 +137,8 @@ export function validateStylePatch(
     )
   }
 
-  const validated: ElementStylePatch = {}
-  const entries = Object.entries(raw as Record<string, unknown>)
-
-  for (const [key, value] of entries) {
+  const record = raw as Record<string, unknown>
+  for (const key of Object.keys(record)) {
     if (!ALLOWED_STYLE_KEYS.has(key as keyof ElementStylePatch)) {
       throw new PatchError(
         422,
@@ -148,7 +146,13 @@ export function validateStylePatch(
         `不允许修改样式属性 "${key}"，仅支持 backgroundColor、color、borderRadius、fontSize。`
       )
     }
+  }
 
+  // Emit validated style keys in canonical order so PostgreSQL jsonb key
+  // reordering never changes deterministic patch output.
+  const validated: ElementStylePatch = {}
+  for (const key of ALLOWED_STYLE_KEYS) {
+    const value = record[key]
     if (value === undefined) {
       continue
     }
