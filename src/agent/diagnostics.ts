@@ -68,9 +68,10 @@ function renderErrorMessage(message: string, candidateJsx: string) {
     }).visit(program)
     return found ? `${label} ${identifier}` : label
   }
-  const name = /^(TypeError|RangeError|SyntaxError|URIError)\b/u.exec(
-    message
-  )?.[1]
+  const name =
+    /^(TypeError|RangeError|SyntaxError|URIError|SecurityError)\b/u.exec(
+      message
+    )?.[1]
   if (name === "TypeError") return "TypeError · 首次渲染时发生类型错误"
   return name ? `${name} · 首次渲染时发生错误` : "首次渲染失败"
 }

@@ -46,6 +46,7 @@ import type {
 import { TemplateConfirmDialog } from "./TemplateConfirmDialog"
 
 const TIMEOUT_MS = 8000
+const WARMUP_TIMEOUT_MS = 20000
 
 interface Frame {
   id: string
@@ -99,9 +100,13 @@ function mountErrorMessage(error: PreviewErrorPayload, source: string) {
       ? `${message} ${identifier}`
       : message
   }
-  return ["TypeError", "RangeError", "SyntaxError", "URIError"].includes(
-    error.name
-  )
+  return [
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "URIError",
+    "SecurityError",
+  ].includes(error.name)
     ? `${error.name} · 组件首次渲染失败`
     : "组件首次渲染失败"
 }
@@ -127,12 +132,12 @@ function mountDiagnostic(
   }
 }
 
-function withTimeout<T>(operation: Promise<T>): Promise<T> {
+function withTimeout<T>(
+  operation: Promise<T>,
+  timeoutMs = TIMEOUT_MS
+): Promise<T> {
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(
-      () => reject(new Error("预览编译超时")),
-      TIMEOUT_MS
-    )
+    const timer = setTimeout(() => reject(new Error("预览编译超时")), timeoutMs)
     operation.then(resolve, reject).finally(() => clearTimeout(timer))
   })
 }
@@ -153,7 +158,7 @@ function startCompiler() {
       ) as unknown as CompilerWorkerLike
     },
   })
-  const ready = withTimeout(client.warmup())
+  const ready = client.warmup()
   // The first run consumes the warmup result, including early failures.
   void ready.catch(() => {})
   return { client, ready }
@@ -309,7 +314,13 @@ export function createPreviewSession(
               // if the pending frame fails before the host can promote it.
               frame.dispose()
             }
-          } else if (candidate === run && failure.kind === "render") {
+          } else if (
+            candidate === run &&
+            (failure.kind === "render" ||
+              failure.kind === "runtime" ||
+              failure.kind === "unhandledrejection" ||
+              (failure.kind === "script" && failure.name !== "ScriptLoadError"))
+          ) {
             const diagnostic = mountDiagnostic(failure, compiled, run.files)
             reject(
               new CompilerError({
@@ -377,7 +388,7 @@ export function createPreviewSession(
       const worker = compiler
       const id = `preview-${++serial}`
       try {
-        await worker.ready
+        await withTimeout(worker.ready, WARMUP_TIMEOUT_MS)
         if (run !== active && run !== candidate) return
         const result = await withTimeout(
           worker.client.compileSource({

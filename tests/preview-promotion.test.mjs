@@ -70,7 +70,20 @@ const hit = {
 }
 const routeKey = "app-state:visitor:project:route"
 
-function setup(t, { crashOnWarmup = false, candidateFiles = files } = {}) {
+function setup(
+  t,
+  {
+    crashOnWarmup = false,
+    deferWarmup = false,
+    candidateFiles = files,
+    candidate = { files: candidateFiles, ref },
+    activeVersionId = "v1",
+    activeFiles = {
+      ...files,
+      "App.jsx": "function App(){return <button>旧版</button>}",
+    },
+  } = {}
+) {
   const values = new Map([[routeKey, '"A"']])
   const localStorage = {
     get length() {
@@ -85,11 +98,14 @@ function setup(t, { crashOnWarmup = false, candidateFiles = files } = {}) {
   globalThis.Worker = class {
     constructor() {
       workers.push(this)
-      queueMicrotask(() => {
-        if (crashOnWarmup && workers[0] === this)
-          this.onerror?.({ message: "WASM" })
-        else this.onmessage?.({ data: { type: "compiler:ready", readyMs: 1 } })
-      })
+      if (!deferWarmup) {
+        queueMicrotask(() => {
+          if (crashOnWarmup && workers[0] === this)
+            this.onerror?.({ message: "WASM" })
+          else
+            this.onmessage?.({ data: { type: "compiler:ready", readyMs: 1 } })
+        })
+      }
     }
     terminate() {
       this.terminated = true
@@ -127,12 +143,9 @@ function setup(t, { crashOnWarmup = false, candidateFiles = files } = {}) {
     promotionRef: { current: null },
     mode: "preview",
     selectedTarget: null,
-    activeVersionId: "v1",
-    activeFiles: {
-      ...files,
-      "App.jsx": "function App(){return <button>旧版</button>}",
-    },
-    candidate: { files: candidateFiles, ref },
+    activeVersionId,
+    activeFiles,
+    candidate,
     onIndexUpdated: (value) => events.push(["index", value]),
     onSelectTarget: (value) => events.push(["selection", value]),
     onCandidateReady: (...args) => events.push(["ready", ...args]),
@@ -414,23 +427,87 @@ test("script errors after worker recovery report infrastructure failure only", a
   assert.equal(stage.workers.length, 2)
 })
 
-for (const [name, message, expected] of [
+test("slow idle warmup survives past 8s and top-level/runtime candidate errors route to code repair", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const stage = setup(t, {
+    deferWarmup: true,
+    activeVersionId: null,
+    activeFiles: null,
+    candidate: null,
+  })
+  t.mock.timers.tick(9000)
+  stage.workers[0].onmessage({
+    data: { type: "compiler:ready", readyMs: 9000 },
+  })
+  const source =
+    "const broken = missingTop\nfunction App(){return <p>{broken}</p>}"
+  const candidateRef = { ...ref, baseVersionId: null }
+  stage.session.update({
+    ...stage.props,
+    candidate: { files: { ...files, "App.jsx": source }, ref: candidateRef },
+  })
+  await setImmediate()
+  const next = await connect(t, stage.view.candidate, false)
+  next.send("preview-error", {
+    error: {
+      kind: "script",
+      name: "ReferenceError",
+      message: "missingTop is not defined",
+      line: 1,
+      column: 16,
+    },
+  })
+  await next.receive("dispose")
+  assert.equal(stage.workers.length, 1)
+  assert.deepEqual(stage.events.at(-1), [
+    "code",
+    candidateRef,
+    {
+      code: "RENDER_ERROR",
+      phase: "mount",
+      file: "App.jsx",
+      line: 1,
+      column: 16,
+      message: "ReferenceError · 未定义的标识符 missingTop",
+    },
+  ])
+})
+
+for (const [kind, name, message, expected] of [
   [
+    "render",
     "ReferenceError",
     "broken is not defined",
     "ReferenceError · 未定义的标识符 broken",
   ],
   [
+    "render",
     "ReferenceError",
     "Can't find variable: broken",
     "ReferenceError · 未定义的标识符 broken",
   ],
-  ["ReferenceError", "private content", "ReferenceError · 未定义的标识符"],
-  ["ReferenceError", "broke is not defined", "ReferenceError · 未定义的标识符"],
-  ["TypeError", "private content", "TypeError · 组件首次渲染失败"],
-  ["CustomError", "private content", "组件首次渲染失败"],
+  [
+    "render",
+    "ReferenceError",
+    "private content",
+    "ReferenceError · 未定义的标识符",
+  ],
+  [
+    "render",
+    "ReferenceError",
+    "broke is not defined",
+    "ReferenceError · 未定义的标识符",
+  ],
+  ["render", "TypeError", "private content", "TypeError · 组件首次渲染失败"],
+  [
+    "runtime",
+    "SecurityError",
+    "The operation is insecure.",
+    "SecurityError · 组件首次渲染失败",
+  ],
+  ["render", "CustomError", "private content", "组件首次渲染失败"],
 ]) {
-  test(`first render maps original JSX coordinates and sanitizes ${name} (${message})`, async (t) => {
+  test(`first mount maps original JSX coordinates and sanitizes ${kind}/${name} (${message})`, async (t) => {
     const source = files["App.jsx"].replace("{n}</button>", "{broken}</button>")
     const stage = setup(t, { candidateFiles: { ...files, "App.jsx": source } })
     await setImmediate()
@@ -440,7 +517,7 @@ for (const [name, message, expected] of [
     const column = lines[line - 1].indexOf("broken") + 1
     next.send("preview-error", {
       error: {
-        kind: "render",
+        kind,
         name,
         message,
         line,

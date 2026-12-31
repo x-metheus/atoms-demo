@@ -97,7 +97,13 @@ it("preserves preview, V8 and WebKit ReferenceErrors and rechecks symbols agains
 })
 
 it("preserves standard preview error names while discarding arbitrary details", () => {
-  for (const name of ["TypeError", "RangeError", "SyntaxError", "URIError"]) {
+  for (const name of [
+    "TypeError",
+    "RangeError",
+    "SyntaxError",
+    "URIError",
+    "SecurityError",
+  ]) {
     const expected =
       name === "TypeError"
         ? "TypeError · 首次渲染时发生类型错误"
