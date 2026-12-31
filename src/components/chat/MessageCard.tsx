@@ -6,6 +6,7 @@ import {
   WrenchIcon,
 } from "lucide-react"
 import { memo, type ReactNode } from "react"
+import type { AgentTool } from "@/agent/policy"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Bubble, BubbleContent } from "@/components/ui/bubble"
@@ -34,6 +35,7 @@ import type {
   WorkspaceStageStatus,
 } from "@/types"
 import { isTerminalStatus } from "./stream"
+import { type ChatVersion, VersionResult } from "./VersionResult"
 
 const labels = {
   generating: "生成中",
@@ -70,6 +72,16 @@ function messageProgress(
   }
 }
 
+const toolLabels: Record<string, string> = {
+  readApp: "读取当前应用",
+  listComponents: "分析组件结构",
+  readComponent: "读取目标组件",
+  writeApp: "生成应用代码",
+  editElement: "修改选中元素",
+  editComponent: "更新目标组件",
+  getDiagnostics: "分析预览错误",
+} satisfies Record<AgentTool, string>
+
 type Tool = Extract<PublicMessagePart, { type: "data-tool" }>["data"]
 
 function ToolLine({ tool, settled }: { tool: Tool; settled: boolean }) {
@@ -86,7 +98,9 @@ function ToolLine({ tool, settled }: { tool: Tool; settled: boolean }) {
           <WrenchIcon />
         )}
       </TraceIcon>
-      <TraceTitle>{tool.toolName}</TraceTitle>
+      <TraceTitle title={tool.toolName}>
+        {toolLabels[tool.toolName] ?? tool.toolName}
+      </TraceTitle>
       <TraceDescription>
         {running
           ? "执行中"
@@ -107,42 +121,87 @@ function ToolLine({ tool, settled }: { tool: Tool; settled: boolean }) {
   )
 }
 
-function Plan({
-  steps,
-  message,
+type ActivityPart = Extract<
+  PublicMessagePart,
+  { type: "data-plan" | "data-tool" | "data-repair" }
+>
+
+function Activity({
+  parts,
+  status,
   progress,
 }: {
-  steps: string[]
-  message: PublicMessage
+  parts: ActivityPart[]
+  status: MessageStatus
   progress: Progress
 }) {
-  // Goals have no tool IDs. Only the plan as a whole has observable progress.
-  const waiting =
-    message.status === "generating" &&
-    progress.status === "running" &&
-    !message.parts.some((part) => part.type === "data-tool")
+  const steps = parts.find((part) => part.type === "data-plan")?.data.steps
+  const tools = parts.filter((part) => part.type === "data-tool")
+  const lines = parts.map((part) => {
+    if (part.type === "data-plan") {
+      // Plan steps have no tool IDs or individual completion events.
+      return part.data.steps.map((step, index) => (
+        <TraceLine key={step}>
+          <TraceIcon>{index + 1}</TraceIcon>
+          <TraceTitle className="wrap-anywhere whitespace-normal">
+            {step}
+          </TraceTitle>
+        </TraceLine>
+      ))
+    }
+    if (part.type === "data-tool") {
+      return (
+        <ToolLine
+          key={part.data.toolCallId}
+          tool={part.data}
+          settled={isTerminalStatus(status)}
+        />
+      )
+    }
+    const running = part.data.state === "repairing" && status === "repairing"
+    const failed = part.data.state === "failed" || status === "failed"
+    const showOutcome = !running && part.data.state === "repairing"
+    return (
+      <TraceLine
+        key="repair"
+        status={running ? "running" : failed ? "error" : undefined}
+      >
+        <TraceIcon>
+          <WrenchIcon />
+        </TraceIcon>
+        <TraceTitle className="whitespace-normal">
+          {showOutcome ? "自动修复 1/1" : part.data.message}
+        </TraceTitle>
+        {showOutcome && (
+          <TraceDescription>
+            {status === "saved" ? "已修复" : progress.label}
+          </TraceDescription>
+        )}
+      </TraceLine>
+    )
+  })
+  const counts = []
+  if (steps) counts.push(`${steps.length} 步计划`)
+  if (tools.length) counts.push(`${tools.length} 次工具调用`)
+  const completed = status === "saved" || status === "answered"
   return (
-    <TraceCollapsible defaultOpen>
+    <TraceCollapsible
+      key={completed ? "complete" : "active"}
+      defaultOpen={!completed}
+    >
       <TraceCollapsibleTrigger>
-        <TraceLine status={waiting ? "pending" : progress.status}>
+        <TraceLine className="flex-wrap">
           <TraceIcon>
             <ListOrderedIcon />
           </TraceIcon>
-          <TraceTitle>计划 · {steps.length} 步</TraceTitle>
-          <TraceDescription>
-            {waiting ? "待执行" : progress.label}
-          </TraceDescription>
+          <TraceTitle>{steps ? "生成过程" : "执行过程"}</TraceTitle>
+          {counts.length > 0 && (
+            <TraceDescription>{counts.join(" · ")}</TraceDescription>
+          )}
         </TraceLine>
       </TraceCollapsibleTrigger>
       <TraceCollapsibleContent>
-        <Trace>
-          {steps.map((step, index) => (
-            <TraceLine key={step} status={waiting ? "pending" : undefined}>
-              <TraceIcon>{index + 1}</TraceIcon>
-              <TraceTitle className="whitespace-normal">{step}</TraceTitle>
-            </TraceLine>
-          ))}
-        </Trace>
+        <Trace>{lines}</Trace>
       </TraceCollapsibleContent>
     </TraceCollapsible>
   )
@@ -151,15 +210,25 @@ function Plan({
 function MessageBody({
   message,
   progress,
+  result,
 }: {
   message: PublicMessage
   progress: Progress
+  result?: ChatVersion
 }) {
   const blocks: ReactNode[] = []
-  let activity: ReactNode[] = []
+  let summary = result?.version.summary.trim() ?? ""
+  let activity: ActivityPart[] = []
   function flushActivity() {
     if (activity.length === 0) return
-    blocks.push(<Trace key={`activity-${blocks.length}`}>{activity}</Trace>)
+    blocks.push(
+      <Activity
+        key={`activity-${blocks.length}`}
+        parts={activity}
+        status={message.status}
+        progress={progress}
+      />
+    )
     activity = []
   }
   const fromUser = message.role === "user"
@@ -167,6 +236,11 @@ function MessageBody({
     switch (part.type) {
       case "text":
         if (!part.text) break
+        // Seed and restore messages repeat the summary, sometimes with a data retention note.
+        if (result && part.text.trim().startsWith(summary)) {
+          summary = part.text.trim()
+          break
+        }
         flushActivity()
         blocks.push(
           <Bubble
@@ -181,75 +255,44 @@ function MessageBody({
         )
         break
       case "data-plan":
-        if (part.data.steps.length) {
-          activity.push(
-            <Plan
-              key="plan"
-              steps={part.data.steps}
-              message={message}
-              progress={progress}
-            />
-          )
-        }
+        if (part.data.steps.length) activity.push(part)
         break
       case "data-tool":
-        activity.push(
-          <ToolLine
-            key={`tool-${part.data.toolCallId}`}
-            tool={part.data}
-            settled={isTerminalStatus(message.status)}
-          />
-        )
+      case "data-repair":
+        activity.push(part)
         break
-      case "data-repair": {
-        const running =
-          part.data.state === "repairing" && message.status === "repairing"
-        const failed =
-          part.data.state === "failed" || message.status === "failed"
-        const title =
-          running || part.data.state !== "repairing"
-            ? part.data.message
-            : "自动修复 1/1"
-        activity.push(
-          <TraceLine
-            key="repair"
-            status={running ? "running" : failed ? "error" : undefined}
-          >
-            <TraceIcon>
-              <WrenchIcon />
-            </TraceIcon>
-            <TraceTitle className="whitespace-normal">{title}</TraceTitle>
-            {!running && (
-              <TraceDescription>
-                {message.status === "saved" ? "已修复" : progress.label}
-              </TraceDescription>
-            )}
-          </TraceLine>
-        )
-        break
-      }
     }
   }
   flushActivity()
-  return blocks
+  return (
+    <>
+      {result && <VersionResult result={result} summary={summary} />}
+      {blocks}
+    </>
+  )
 }
 
 export const MessageCard = memo(function MessageCard({
   message,
+  result,
   stageStatus = "idle",
-  pendingSave = false,
+  saveError,
   actions,
 }: {
   message: PublicMessage
+  result?: ChatVersion
   stageStatus?: WorkspaceStageStatus
-  pendingSave?: boolean
+  saveError?: string
   actions?: ReactNode
 }) {
   const fromUser = message.role === "user"
-  const progress = messageProgress(message.status, stageStatus, pendingSave)
+  const progress = messageProgress(message.status, stageStatus, !!saveError)
   const status = message.parts.find((part) => part.type === "data-status")?.data
   const note = status?.status === message.status ? status.message : undefined
   const failed = message.status === "failed"
+  const showIssue = !fromUser && (failed || !!saveError)
+  const fallbackVersion =
+    !result && message.status === "saved" && message.versionId
   return (
     <Message align={fromUser ? "end" : "start"}>
       <MessageContent>
@@ -264,17 +307,23 @@ export const MessageCard = memo(function MessageCard({
               {progress.status === "running" && (
                 <Spinner data-icon="inline-start" aria-label="处理中" />
               )}
+              {message.status === "saved" && (
+                <CheckIcon data-icon="inline-start" />
+              )}
               {progress.label}
             </Badge>
           )}
         </MessageHeader>
-        <MessageBody message={message} progress={progress} />
-        {!fromUser && failed ? (
-          <Alert variant="destructive">
+        <MessageBody message={message} progress={progress} result={result} />
+        {showIssue ? (
+          <Alert variant={failed ? "destructive" : "default"}>
             <TriangleAlertIcon />
-            <AlertTitle>本次请求未完成</AlertTitle>
-            <AlertDescription>
-              {note || status?.reason || "没有保存新版本。"}
+            <AlertTitle>
+              {failed ? "本次请求未完成" : "预览检查已通过"}
+            </AlertTitle>
+            <AlertDescription className="flex flex-col items-start gap-2 wrap-anywhere">
+              {saveError || note || status?.reason || "没有保存新版本。"}
+              {actions}
             </AlertDescription>
           </Alert>
         ) : note ? (
@@ -282,15 +331,15 @@ export const MessageCard = memo(function MessageCard({
             <MarkerContent>{note}</MarkerContent>
           </Marker>
         ) : null}
-        {!fromUser && (actions || message.versionId) && (
+        {!fromUser && !showIssue && (actions || fallbackVersion) && (
           <MessageFooter className="flex-col items-start gap-2">
-            {message.status === "saved" && message.versionId && (
+            {fallbackVersion && (
               <Marker variant="separator">
                 <MarkerIcon>
                   <GitCommitHorizontalIcon />
                 </MarkerIcon>
-                <MarkerContent title={message.versionId}>
-                  版本 {message.versionId.slice(0, 8)}
+                <MarkerContent title={fallbackVersion}>
+                  版本 {fallbackVersion.slice(0, 8)}
                 </MarkerContent>
               </Marker>
             )}

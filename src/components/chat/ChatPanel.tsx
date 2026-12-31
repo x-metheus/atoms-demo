@@ -1,5 +1,6 @@
 import {
   ArrowUpIcon,
+  ArrowUpLeftIcon,
   InfoIcon,
   MessageSquareTextIcon,
   RotateCcwIcon,
@@ -7,7 +8,7 @@ import {
   SquareIcon,
   TriangleAlertIcon,
 } from "lucide-react"
-import { useId, useState } from "react"
+import { useId, useMemo, useRef, useState } from "react"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -37,11 +38,29 @@ import { Switch } from "@/components/ui/switch"
 import type { ChatPanelProps } from "@/types"
 import { MessageCard } from "./MessageCard"
 import { SelectionChip } from "./SelectionChip"
+import type { ChatVersion } from "./VersionResult"
 
 const MAX_LENGTH = 4000
+const suggestions = [
+  {
+    label: "优化手机布局",
+    prompt: "优化手机上的布局，避免横向滚动，让主要操作在小屏幕上也方便点击。",
+  },
+  {
+    label: "添加深色模式",
+    prompt:
+      "添加浅色和深色模式切换，记住用户的选择，并确保两种模式下文字都清晰可读。",
+  },
+]
 
 export function ChatPanel({
   messages,
+  projectTitle,
+  versions,
+  activeVersionId,
+  mode,
+  onOpenView,
+  onRestoreVersion,
   stageStatus,
   isBusy,
   activeRequestId,
@@ -59,18 +78,75 @@ export function ChatPanel({
   onRetryGenerate,
 }: ChatPanelProps) {
   const [prompt, setPrompt] = useState("")
+  const promptRef = useRef<HTMLTextAreaElement>(null)
   const promptId = useId()
   const readOnlyId = useId()
   const disabled = !modelConfigured || isBusy || pendingSave !== null
   const canSend =
     !disabled && prompt.trim().length > 0 && prompt.length <= MAX_LENGTH
+  const results = useMemo(
+    () =>
+      new Map<string, ChatVersion>(
+        versions.map((version, index) => [
+          version.id,
+          {
+            version,
+            label: `v${versions.length - index}`,
+            current: version.id === activeVersionId,
+            projectTitle,
+            mode,
+            onOpenView,
+            onRestoreVersion,
+            busy: activeRequestId !== null,
+          },
+        ])
+      ),
+    [
+      versions,
+      activeVersionId,
+      projectTitle,
+      mode,
+      onOpenView,
+      onRestoreVersion,
+      activeRequestId,
+    ]
+  )
+  const latest = messages.at(-1)
+  const quickEdits =
+    !disabled &&
+    !selectedTarget &&
+    !readOnly &&
+    !prompt &&
+    latest?.role === "assistant" &&
+    latest.status === "saved" &&
+    latest.versionId &&
+    latest.versionId === activeVersionId ? (
+      <div className="flex flex-wrap gap-2">
+        {suggestions.map((suggestion) => (
+          <Button
+            key={suggestion.label}
+            type="button"
+            variant="outline"
+            size="xs"
+            aria-label={`填入并编辑「${suggestion.label}」`}
+            onClick={() => {
+              setPrompt(suggestion.prompt)
+              promptRef.current?.focus()
+            }}
+          >
+            <ArrowUpLeftIcon data-icon="inline-start" />
+            {suggestion.label}
+          </Button>
+        ))}
+      </div>
+    ) : null
   const retryTarget = pendingSave
     ? messages.find(
         (message) =>
           message.role === "assistant" &&
           message.requestId === pendingSave.ref.requestId
       )
-    : messages.at(-1)
+    : latest
   const retry =
     pendingSave !== null ? (
       <Button
@@ -95,7 +171,18 @@ export function ChatPanel({
         重新生成
       </Button>
     ) : null
-  const error = errorBanner || pendingSave?.errorMessage
+  const saveError = !isBusy ? pendingSave?.errorMessage : undefined
+  const alreadyShown =
+    errorBanner &&
+    latest?.role === "assistant" &&
+    latest.parts.some(
+      (part) =>
+        part.type === "data-status" &&
+        part.data.status === latest.status &&
+        part.data.message === errorBanner
+    )
+  const error =
+    (alreadyShown ? null : errorBanner) || (!retryTarget && saveError)
   return (
     <section
       aria-label="项目对话"
@@ -130,15 +217,22 @@ export function ChatPanel({
                 >
                   <MessageCard
                     message={message}
+                    result={
+                      message.role === "assistant" &&
+                      message.status === "saved" &&
+                      message.versionId
+                        ? results.get(message.versionId)
+                        : undefined
+                    }
                     stageStatus={
                       message.requestId === activeRequestId
                         ? stageStatus
                         : "idle"
                     }
-                    pendingSave={
-                      message.requestId === pendingSave?.ref.requestId
+                    saveError={message === retryTarget ? saveError : undefined}
+                    actions={
+                      message === retryTarget ? (retry ?? quickEdits) : null
                     }
-                    actions={message === retryTarget ? retry : null}
                   />
                 </MessageScrollerItem>
               ))}
@@ -168,9 +262,7 @@ export function ChatPanel({
         {error && (
           <Alert variant="destructive">
             <TriangleAlertIcon />
-            <AlertTitle>
-              {pendingSave ? "尚未确认保存" : "请求遇到问题"}
-            </AlertTitle>
+            <AlertTitle>请求遇到问题</AlertTitle>
             <AlertDescription className="wrap-anywhere">
               {error}
             </AlertDescription>
@@ -192,6 +284,7 @@ export function ChatPanel({
                 </InputGroupAddon>
               )}
               <InputGroupTextarea
+                ref={promptRef}
                 id={promptId}
                 aria-describedby={`${promptId}-count`}
                 placeholder={
